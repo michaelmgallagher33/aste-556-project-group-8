@@ -87,7 +87,8 @@ function struct_out = config_Payload()
     % Mass for secondary mirror set to 92.5 kg for testing
     % Intertia found by using plate equation (w = .5m, h = .5m)
     rho_Mir = 1850; t_Mir = 0.05; l_Mir = 1; d_Mir = 1;
-    m_SecMir_node = rho_Mir*t_Mir*l_Mir*d_Mir ; I_SecMir_node = 0.3333;
+    m_SecMir_node = rho_Mir*t_Mir*l_Mir*d_Mir ; 
+    I_SecMir_node = m_SecMir_node * (l_Mir^2 + d_Mir^2)/12;
        struct_out.nodes(8) = struct(...
         'id', "SecondaryMirror", ...
         'x', 0, 'y', 17, ...
