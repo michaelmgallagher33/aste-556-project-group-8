@@ -35,7 +35,7 @@ function [struct_out, srp_info] = options_rwa_dist(sim_time, fs, rpm_start)
     c     = 2.99792458e8;     % Speed of light [m/s]
     P_srp = S_0 / c;          % Nominal solar radiation pressure [N/m^2]
 
-    C_r      = 1.4;           % Surface reflectivity coeff
+    C_r      = 2.0;           % Surface reflectivity coeff
     sv_depth = 2;  % Assumed out-of-plane depth for 2D FEM [m]
     A_bottom = width_bottom * sv_depth; % Projected SRP area [m^2]
 
@@ -58,7 +58,7 @@ function [struct_out, srp_info] = options_rwa_dist(sim_time, fs, rpm_start)
     end
 
     % RWA hardware parameters
-    unbalance     = 0.05;                % Static unbalance [kg*m]
+    unbalance     = 0.01;                % Static unbalance [kg*m]
     rotor_inertia = 0.5 * 10 * 0.2^2;    % Polar inertia [kg*m^2]
 
     % Divide required counter-torque equally across all RWAs

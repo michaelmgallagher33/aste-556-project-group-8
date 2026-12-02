@@ -348,12 +348,14 @@ classdef fem
     
     % ===============================================================================
 
-        function [X_rms, X] = calculate_rms(model, options)
-            % CALCULATE_PLOT_RMS Simulates transient dynamic response under external
-            % perturbing forces using state-space representation and plots RMS metrics.
+        function [X_rms, X, V, x_end] = calculate_rms(model, options, x0)
+            % CALCULATE_PLOT_RMS Simulates time-domain dynamic response on free DOFs
+            % using MATLAB's lsim state-space solver with optional initial state.
             %
             % SYNTAX:
-            %   [X_rms, X] = fem.calculate_plot_rms(model, options)
+            %   [X_rms, X] = fem.calculate_rms(model, options)
+            %   [X_rms, X] = fem.calculate_rms(model, options, x0)
+            %   [X_rms, X, V, x_end] = fem.calculate_rms(model, options, x0)
             %
             % INPUTS:
             %   model   - Struct containing assembled system matrices and mapping:
@@ -372,6 +374,10 @@ classdef fem
             %   X_rms - RMS displacement vector for all global DOFs (n_dof x 1)
             %   X     - Time-history displacement matrix (n_dof x length(t))
             %
+            % Optional Outputs:
+            %   V     : [n_dof x N] Full-DOF velocity time history (allocated only if nargout >= 3).
+            %   x_end : [2*n_dof x 1] Final full-DOF state [X(:, end); V(:, end)] (nargout >= 4).
+            %
             % DEPENDENCIES:
             %   Control System Toolbox (ss, lsim)
             
@@ -381,18 +387,30 @@ classdef fem
             C = model.C;
             mapping = model.mapping;
 
-            t = options.t;
+            t = options.t(:)';
+            if length(t) < 2
+                error('options.t must contain at least two time points.');
+            end
+
             n_dof = size(M, 1);
 
             if isfield(model, 'free_dofs') && ~isempty(model.free_dofs)
-                free_dofs = model.free_dofs;
+                free_dofs = model.free_dofs(:);
             else
                 free_dofs = (1:n_dof)';
             end
+            n_f = length(free_dofs);
+
+            % Parse, validate, and reduce optional initial state
+            if nargin < 3
+                x0 = [];
+            end
+            y0 = fem.reduce_initial_state(model, x0);
 
             % Build Full Force Matrix
-            F_matrix = zeros(n_dof, length(t));
-            if isfield(options, 'forces')
+            n_t = length(t);
+            F_matrix = zeros(n_dof, n_t);
+            if isfield(options, 'forces') && ~isempty(options.forces)
                 for i = 1:length(options.forces)
                     f = options.forces(i);
 
@@ -413,36 +431,49 @@ classdef fem
                         error('Invalid DOF type. Use ''x'', ''y'', or ''theta''.');
                     end
 
-                    F_matrix(g_dof, :) = F_matrix(g_dof, :) + f.profile;
+                    F_matrix(g_dof, :) = F_matrix(g_dof, :) + f.profile(:)';
                 end
             end
 
-            % Reduce system to free DOFs (enforcing nodal constraints)
+            % Reduce system matrices and forcing to free DOFs
             M_f = M(free_dofs, free_dofs);
             K_f = K(free_dofs, free_dofs);
             C_f = C(free_dofs, free_dofs);
             F_f = F_matrix(free_dofs, :);
-            n_f = length(free_dofs);
 
-            % Convert to State-Space Formulation using pre-assembled model.C
+            % Convert reduced system to State-Space Formulation outputting full state [q_f; q_f_dot]
             A = [zeros(n_f), eye(n_f);
                 -M_f \ K_f, -M_f \ C_f];
             B = [zeros(n_f);
                 M_f \ eye(n_f)];
-            C_ss = [eye(n_f), zeros(n_f)]; 
-            D_ss = zeros(n_f);
+            C_ss = eye(2 * n_f);
+            D_ss = zeros(2 * n_f, n_f);
 
             sys = ss(A, B, C_ss, D_ss);
 
-            % Simulate response on free DOFs
-            X_f = lsim(sys, F_f', t)'; 
+            % Offset time vector locally for solver numerical conditioning without mutating options.t
+            t_local = t - t(1);
 
-            % Expand response back to full DOF space (0 on fixed DOFs)
-            X = zeros(n_dof, length(t));
-            X(free_dofs, :) = X_f;
+            % Simulate full reduced state trajectory [q_f, q_f_dot] directly
+            Y_f = lsim(sys, F_f', t_local, y0);
+
+            % Expand displacements back to full DOF space (0 on fixed DOFs)
+            X = zeros(n_dof, n_t);
+            X(free_dofs, :) = Y_f(:, 1:n_f)';
 
             % Calculate RMS response
             X_rms = sqrt(mean(X.^2, 2));
+
+            % Conditionally expand velocities (conserve memory for legacy callers)
+            if nargout >= 3
+                V = zeros(n_dof, n_t);
+                V(free_dofs, :) = Y_f(:, (n_f + 1):(2 * n_f))';
+            end
+
+            % Conditionally assemble final full-DOF state vector [q_end; q_dot_end]
+            if nargout >= 4
+                x_end = [X(:, end); V(:, end)];
+            end
         end
 
         % ===============================================================================
@@ -577,12 +608,13 @@ classdef fem
         end
         
         %% =============================================================================== 
-        function [Fx, Fy, M_theta] = generate_rwa_disturbance(t, rpm_start, rpm_end, unbalance, rotor_inertia)
+        function [Fx, Fy, M_theta, end_state] = generate_rwa_disturbance(t, rpm_start, rpm_end, unbalance, rotor_inertia, init_state)
             % GENERATE_RWA_DISTURBANCE Generates the time-domain force and torque profiles
             % for the Reaction Wheel Assembly (RWA) sweeps across all three DOFs.
             %
             % SYNTAX:
-            %   [Fx, Fy, M_theta] = generate_rwa_disturbance(t, rpm_start, rpm_end, unbalance, rotor_inertia)
+            %   [Fx, Fy, M_theta] = fem.generate_rwa_disturbance(t, rpm_start, rpm_end, unbalance, rotor_inertia)
+            %   [Fx, Fy, M_theta, end_state] = fem.generate_rwa_disturbance(t, rpm_start, rpm_end, unbalance, rotor_inertia, init_state)
             %
             % INPUTS:
             %   t             - Linearly spaced time vector [s] (e.g., 0:0.01:3600)
@@ -596,37 +628,68 @@ classdef fem
             %   Fy      - Force profile in the y-direction [N] (1 x length(t))
             %   M_theta - Torque profile in the theta-direction [N*m] (1 x length(t))
             %
+            % Optional Input:
+            %   init_state : Either a struct with field 'phase' (rad), a scalar initial
+            %                phase (rad), or []/omitted (defaults to 0 rad).
+            %
+            % Optional Output:
+            %   end_state  : Struct with fields 'phase' (final angle wrapped mod 2*pi)
+            %                and 'rpm' (rpm_end) for phase-continuous batch handoff.
             % DEPENDENCIES:
             %   None
 
-            % Normalize time vector to start at 0 for calculations
-            t_sweep = t - t(1);
-            t_total = t_sweep(end);
+            % Parse optional initial phase state
+            if nargin < 6 || isempty(init_state)
+                theta0 = 0;
+            elseif isstruct(init_state)
+                if isfield(init_state, 'phase') && ~isempty(init_state.phase)
+                    if ~isnumeric(init_state.phase) || ~isscalar(init_state.phase) || ~isfinite(init_state.phase)
+                        error('fem:InvalidInitState', 'init_state.phase must be a finite numeric scalar.');
+                    end
+                    theta0 = double(init_state.phase);
+                else
+                    theta0 = 0;
+                end
+            elseif isnumeric(init_state) && isscalar(init_state)
+                if ~isfinite(init_state)
+                    error('fem:InvalidInitState', 'Scalar init_state phase must be finite.');
+                end
+                theta0 = double(init_state);
+            else
+                error('fem:InvalidInitState', ...
+                    'init_state must be empty, a finite scalar phase (rad), or a struct containing a ''phase'' field.');
+            end
 
-            % Convert RPM bounds to angular velocity (rad/s)
+            % Compute elapsed batch time so sweep rate and phase depend on batch duration
+            t_elapsed = t - t(1);
+            t_total = t_elapsed(end);
+
             omega_start = rpm_start * (pi / 30);
             omega_end = rpm_end * (pi / 30);
 
-            % Calculate constant angular acceleration (alpha = dw/dt)
-            alpha = (omega_end - omega_start) / t_total;
+            if abs(t_total) > 0
+                alpha = (omega_end - omega_start) / t_total;
+            else
+                alpha = 0;
+            end
 
-            % Instantaneous angular velocity over time
-            omega = omega_start + alpha .* t_sweep;
+            omega = omega_start + alpha .* t_elapsed;
 
-            % Cumulative rotational phase angle via integration of omega
-            theta_rot = omega_start .* t_sweep + 0.5 * alpha .* (t_sweep.^2);
+            % Instantaneous rotor angle starting at theta(t(1)) = theta0
+            theta_rot = theta0 + omega_start .* t_elapsed + 0.5 * alpha .* (t_elapsed.^2);
 
-            % Compute magnitude of the centrifugal force (F = m*r*omega^2)
             force_magnitude = unbalance .* (omega.^2);
 
-            % Resolve force into x and y components
             Fx = force_magnitude .* cos(theta_rot);
             Fy = force_magnitude .* sin(theta_rot);
-
-            % Compute the reaction torque on the structure (T_reaction = - I * alpha)
             M_theta = (rotor_inertia * alpha) .* ones(size(t));
 
-
+            % Optional batch handoff state (phase wrapped mod 2*pi for long-run precision)
+            if nargout >= 4
+                end_state = struct( ...
+                    'phase', mod(theta_rot(end), 2 * pi), ...
+                    'rpm', rpm_end);
+            end
         end
 
         %% =============================================================================== 
@@ -906,13 +969,16 @@ classdef fem
             rms_error = sqrt(variance);
         end
 
-        function [X_rms, X] = numeric_sim(model, options, x0)
+        % ===============================================================================
+
+        function [X_rms, X, V, x_end] = numeric_sim(model, options, x0)
         % NUMERIC_SIM Numerically simulates time-domain dynamic response on free DOFs
         % using MATLAB's ode45 solver with an optional initial state vector.
         %
         % SYNTAX:
         %   [X_rms, X] = fem.numeric_sim(model, options)
         %   [X_rms, X] = fem.numeric_sim(model, options, x0)
+        %   [X_rms, X, V, x_end] = fem.numeric_sim(model, options, x0)
         %
         % Optional Initial State (x0):
         %   - Omitted or []   : All-zero initial displacements and velocities.
@@ -921,7 +987,7 @@ classdef fem
         %   - [2*n_free x 1]  : Pre-reduced free-DOF state vector [q_f; q_f_dot].
         %   - [n_free x 1]    : Pre-reduced free-DOF displacements [q_f] with zero velocity.
         %
-        % Outputs [X_rms, X] match fem.calculate_rms and are directly compatible
+        % Outputs [X_rms, X, V, x_end] match fem.calculate_rms and are directly compatible
         % with viz.plot_rms and fem.calculate_optical_pointing_error.
     
             M = model.M;
@@ -937,30 +1003,17 @@ classdef fem
             n_dof = size(M, 1);
     
             if isfield(model, 'free_dofs') && ~isempty(model.free_dofs)
-                free_dofs = model.free_dofs;
+                free_dofs = model.free_dofs(:);
             else
                 free_dofs = (1:n_dof)';
             end
             n_f = length(free_dofs);
     
-            % Parse and validate optional initial state x0
-            if nargin < 3 || isempty(x0)
-                y0 = zeros(2 * n_f, 1);
-            else
-                x0 = x0(:);
-                if length(x0) == 2 * n_dof
-                    y0 = [x0(free_dofs); x0(n_dof + free_dofs)];
-                elseif length(x0) == n_dof
-                    y0 = [x0(free_dofs); zeros(n_f, 1)];
-                elseif length(x0) == 2 * n_f
-                    y0 = x0;
-                elseif length(x0) == n_f
-                    y0 = [x0; zeros(n_f, 1)];
-                else
-                    error('Invalid initial state length (%d). Expected %d (2*n_dof), %d (n_dof), %d (2*n_free), or %d (n_free).', ...
-                        length(x0), 2*n_dof, n_dof, 2*n_f, n_f);
-                end
+            % Parse, validate, and reduce optional initial state via shared helper
+            if nargin < 3
+                x0 = [];
             end
+            y0 = fem.reduce_initial_state(model, x0);
     
             % Build Full Force Matrix
             F_matrix = zeros(n_dof, length(t));
@@ -1035,21 +1088,74 @@ classdef fem
                 end
             end
     
-            % Numerically integrate over options.t using ode45
-            opts = odeset('RelTol',1e-6,'AbsTol',1e-9);
-            [~, Y_f] = ode45(ode_fun, t, y0, opts);
+            % Numerically integrate across [options.t(1), options.t(end)] aligned with options.t
+            [~, Y_f] = ode45(ode_fun, t, y0);
     
             % Extract free-DOF displacements and expand to full DOF space
-            X_f = Y_f(:, 1:n_f)';
-            X = zeros(n_dof, size(X_f, 2));
-            X(free_dofs, :) = X_f;
+            n_out = size(Y_f, 1);
+            X = zeros(n_dof, n_out);
+            X(free_dofs, :) = Y_f(:, 1:n_f)';
     
             % Calculate RMS response
             X_rms = sqrt(mean(X.^2, 2));
+    
+            % Conditionally extract free-DOF velocities and expand to full DOF space
+            if nargout >= 3
+                V = zeros(n_dof, n_out);
+                V(free_dofs, :) = Y_f(:, (n_f + 1):(2 * n_f))';
+            end
+    
+            % Conditionally assemble final full-DOF state vector [q_end; q_dot_end]
+            if nargout >= 4
+                x_end = [X(:, end); V(:, end)];
+            end
         end
+
     
         % ===============================================================================
 
     end
     
+    methods (Static, Access = private)
+        function y0 = reduce_initial_state(model, x0)
+            % REDUCE_INITIAL_STATE Validates and reduces an optional initial state vector
+            % x0 into a [2*n_free x 1] free-DOF state vector [q_free; q_dot_free].
+            n_dof = size(model.M, 1);
+
+            if isfield(model, 'free_dofs') && ~isempty(model.free_dofs)
+                free_dofs = model.free_dofs(:);
+            else
+                free_dofs = (1:n_dof)';
+            end
+            n_f = length(free_dofs);
+
+            if nargin < 2 || isempty(x0)
+                y0 = zeros(2 * n_f, 1);
+                return;
+            end
+
+            if ~isnumeric(x0) || ~all(isfinite(x0(:)))
+                error('fem:InvalidInitialState', ...
+                    'Initial state x0 must be a numeric vector containing only finite values (no NaN or Inf).');
+            end
+
+            x0 = double(x0(:));
+
+            if length(x0) == 2 * n_dof
+                y0 = [x0(free_dofs); x0(n_dof + free_dofs)];
+            elseif length(x0) == n_dof
+                y0 = [x0(free_dofs); zeros(n_f, 1)];
+            elseif length(x0) == 2 * n_f
+                y0 = x0;
+            elseif length(x0) == n_f
+                y0 = [x0; zeros(n_f, 1)];
+            else
+                error('fem:InvalidInitialState', ...
+                    'Invalid initial state length (%d). Expected %d (2*n_dof), %d (n_dof), %d (2*n_free), or %d (n_free).', ...
+                    length(x0), 2*n_dof, n_dof, 2*n_f, n_f);
+            end
+        end
+    end
 end
+
+
