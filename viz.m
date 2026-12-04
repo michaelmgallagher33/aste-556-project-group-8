@@ -423,11 +423,33 @@ classdef viz
         end
         
         %% =============================================================================== 
-        function plot_mode_shapes(model, freq_range)
+        function plot_mode_shapes(model, filter_arg, participation_pct)
+        % PLOT_MODE_SHAPES Plots mode shapes overlaid on the undeformed structure
+        % with nodal rotation indicators and effective mass percentages.
+        %
+        % SYNTAX:
+        %   viz.plot_mode_shapes(model)
+        %   viz.plot_mode_shapes(model, freq_range)
+        %   viz.plot_mode_shapes(model, node_names)
+        %   viz.plot_mode_shapes(model, node_names, participation_pct)
+        %
+        % Optional filter_arg:
+        %   [] or omitted        - Plot all modes.
+        %   numeric scalar       - Plot the mode closest to filter_arg (Hz).
+        %   [f_min, f_max]       - Plot all modes within the specified range (Hz).
+        %   string / cellstr     - Plot only modes where the combined modal kinetic
+        %                          energy participation of the listed nodes is >=
+        %                          participation_pct.
+        %
+        % Optional participation_pct (used when filter_arg is node names):
+        %   scalar in [0, 100]   - Minimum combined participation percentage (default: 90).
         if nargin < 2
-            freq_range = [];
+            filter_arg = [];
         end
-        
+        if nargin < 3 || isempty(participation_pct)
+            participation_pct = 90;
+        end
+    
         fn = model.fn;
         modes = model.modes;
         nodes = model.nodes;
@@ -435,22 +457,82 @@ classdef viz
         num_elements = length(elements);
         mapping = model.mapping;
         node_ids = [nodes.id];
-        
-        if isempty(freq_range)
-            modes_to_plot = 1:length(fn); 
-        elseif length(freq_range) == 1
-            [~, min_idx] = min(abs(fn - freq_range));
-            modes_to_plot = min_idx;
-        elseif length(freq_range) == 2
-            modes_to_plot = find(fn >= freq_range(1) & fn <= freq_range(2));
+    
+        is_node_filter = false;
+        mode_node_part_pct = [];
+    
+        if isempty(filter_arg)
+            modes_to_plot = 1:length(fn);
+        elseif isnumeric(filter_arg)
+            if length(filter_arg) == 1
+                [~, min_idx] = min(abs(fn - filter_arg));
+                modes_to_plot = min_idx;
+            elseif length(filter_arg) == 2
+                modes_to_plot = find(fn >= filter_arg(1) & fn <= filter_arg(2));
+                if isempty(modes_to_plot)
+                    warning('No modes found in the specified frequency range.');
+                    return;
+                end
+            else
+                error('Numeric freq_range must be empty, a scalar, or a 2-element vector.');
+            end
+        elseif isstring(filter_arg) || ischar(filter_arg) || iscellstr(filter_arg) || ...
+               (iscell(filter_arg) && all(cellfun(@(c) ischar(c) || isstring(c), filter_arg)))
+            is_node_filter = true;
+    
+            if ~isnumeric(participation_pct) || ~isscalar(participation_pct) || ...
+               ~isfinite(participation_pct) || participation_pct < 0 || participation_pct > 100
+                error('participation_pct must be a finite numeric scalar between 0 and 100.');
+            end
+    
+            % Resolve selected node names to their global DOFs
+            selected_names = string(filter_arg);
+            selected_names = strtrim(selected_names(:));
+            all_map_ids = strtrim(string({mapping.node_id}));
+    
+            sel_dofs = [];
+            for k = 1:length(selected_names)
+                match_idx = find(strcmp(all_map_ids, selected_names(k)), 1);
+                if isempty(match_idx)
+                    error('viz:NodeNotFound', ...
+                        'Node "%s" was not found in model.mapping. Please check the node name.', selected_names(k));
+                end
+                sel_dofs = [sel_dofs, mapping(match_idx).global_dofs]; %#ok<AGROW>
+            end
+            sel_dofs = unique(sel_dofs);
+    
+            % Calculate combined modal kinetic energy participation (%) per mode
+            num_modes = size(modes, 2);
+            mode_node_part_pct = zeros(1, num_modes);
+            has_M = isfield(model, 'M') && ~isempty(model.M);
+    
+            for m = 1:num_modes
+                phi_m = modes(:, m);
+                if has_M
+                    M_phi = model.M * phi_m;
+                    total_ke = phi_m' * M_phi;
+                    if total_ke > 1e-12
+                        sel_ke = phi_m(sel_dofs)' * M_phi(sel_dofs);
+                        mode_node_part_pct(m) = (sel_ke / total_ke) * 100;
+                    end
+                else
+                    total_norm_sq = sum(phi_m.^2);
+                    if total_norm_sq > 1e-12
+                        mode_node_part_pct(m) = (sum(phi_m(sel_dofs).^2) / total_norm_sq) * 100;
+                    end
+                end
+            end
+    
+            modes_to_plot = find(mode_node_part_pct >= participation_pct);
             if isempty(modes_to_plot)
-                warning('No modes found in the specified frequency range.');
+                warning('No modes found where the selected nodes have combined participation >= %.1f%% (max observed: %.1f%%).', ...
+                    participation_pct, max(mode_node_part_pct));
                 return;
             end
         else
-            error('freq_range must be empty, a scalar, or a 2-element vector.');
+            error('Second argument must be empty, a numeric frequency/range, or a list of node names.');
         end
-        
+    
         bg_grey = [0.7 0.7 0.7];
         moss_green = '#8A9A5B';
         

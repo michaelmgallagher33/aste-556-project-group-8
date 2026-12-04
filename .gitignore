@@ -17,3 +17,11 @@ slprj/
 sccprj/
 codegen/
 *.slxc
+
+# Images
+Figures
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.webp
