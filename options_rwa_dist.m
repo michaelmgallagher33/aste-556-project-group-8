@@ -58,7 +58,7 @@ function [struct_out, srp_info] = options_rwa_dist(sim_time, fs, rpm_start)
     end
 
     % RWA hardware parameters
-    unbalance     = 0.01;                % Static unbalance [kg*m]
+    unbalance     = 0.01 * 0.2;          % Static unbalance [kg*m], 10 grams on the rim of the wheel
     rotor_inertia = 0.5 * 10 * 0.2^2;    % Polar inertia [kg*m^2]
 
     % Divide required counter-torque equally across all RWAs
