@@ -91,7 +91,7 @@ function struct_out = config_bus()
     % Nodes: Reaction Wheel Assemblies (RWAs)
     % A typical large RWA weighs around 10 kg with low rotational inertia 
     % relative to the bus.
-    m_rwa_node = 10; I_rwa_node = 0.5 * m_rwa_node * 0.2^2; % (Shape Factor) x (Mass) x (Radius)^2
+    m_rwa_node = 4; I_rwa_node = 0.5 * m_rwa_node * 0.1^2; % (Shape Factor) x (Mass) x (Radius)^2
     struct_out.nodes(7) = struct(...
         'id', "RWA Left", ...
         'x', -2.0, 'y', 1.0, ...
@@ -309,7 +309,7 @@ function struct_out = config_bus()
     % plus non-structural mass for triple-junction solar cells & hardware.
     % Closed-form sizing solves for core thickness to hit f_target_sawa.
     % ----------------------------------------------------------------------
-    f_target_sawa = 0.15;    % [Hz] target 1st bending mode
+    f_target_sawa = 1.0;    % [Hz] target 1st bending mode
     L_sawa        = 5.0;    % [m]  wing span (Bus edge at +/-3 m to Tip at +/-8 m)
     base_sawa     = 2.0;    % [m]  panel width
 

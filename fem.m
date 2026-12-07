@@ -608,35 +608,74 @@ classdef fem
         end
         
         %% =============================================================================== 
-        function [Fx, Fy, M_theta, end_state] = generate_rwa_disturbance(t, rpm_start, rpm_end, unbalance, rotor_inertia, init_state)
-            % GENERATE_RWA_DISTURBANCE Generates the time-domain force and torque profiles
-            % for the Reaction Wheel Assembly (RWA) sweeps across all three DOFs.
-            %
-            % SYNTAX:
-            %   [Fx, Fy, M_theta] = fem.generate_rwa_disturbance(t, rpm_start, rpm_end, unbalance, rotor_inertia)
-            %   [Fx, Fy, M_theta, end_state] = fem.generate_rwa_disturbance(t, rpm_start, rpm_end, unbalance, rotor_inertia, init_state)
-            %
-            % INPUTS:
-            %   t             - Linearly spaced time vector [s] (e.g., 0:0.01:3600)
-            %   rpm_start     - Starting angular velocity [RPM] (e.g., -5000)
-            %   rpm_end       - Ending angular velocity [RPM] (e.g., 5000)
-            %   unbalance     - Mass unbalance property of the RWA [kgm]
-            %   rotor_inertia - Rotational inertia of the wheel's rotor [kgm^2]
-            %
-            % OUTPUTS:
-            %   Fx      - Force profile in the x-direction [N] (1 x length(t))
-            %   Fy      - Force profile in the y-direction [N] (1 x length(t))
-            %   M_theta - Torque profile in the theta-direction [N*m] (1 x length(t))
-            %
-            % Optional Input:
-            %   init_state : Either a struct with field 'phase' (rad), a scalar initial
-            %                phase (rad), or []/omitted (defaults to 0 rad).
-            %
-            % Optional Output:
-            %   end_state  : Struct with fields 'phase' (final angle wrapped mod 2*pi)
-            %                and 'rpm' (rpm_end) for phase-continuous batch handoff.
-            % DEPENDENCIES:
-            %   None
+        function [Fx, Fy, M_theta, end_state, dist_6dof] = generate_rwa_disturbance(t, rpm_start, rpm_end, unbalance, rotor_inertia, init_state)
+        % GENERATE_RWA_DISTURBANCE Generates phase-continuous time-domain force and
+        % torque profiles for a Reaction Wheel Assembly (RWA) using the 6-DOF static
+        % and dynamic unbalance formulation.
+        %
+        % SYNTAX:
+        %   [Fx, Fy, M_theta] = fem.generate_rwa_disturbance(t, rpm_start, rpm_end, unbalance, rotor_inertia)
+        %   [Fx, Fy, M_theta, end_state] = fem.generate_rwa_disturbance(t, rpm_start, rpm_end, unbalance, rotor_inertia, init_state)
+        %   [Fx, Fy, M_theta, end_state, dist_6dof] = fem.generate_rwa_disturbance(...)
+        %
+        % INPUTS:
+        %   t             - Linearly spaced time vector [s] (supports t(1) >= 0)
+        %   rpm_start     - Starting angular velocity [RPM] at t(1)
+        %   rpm_end       - Ending angular velocity [RPM] at t(end)
+        %   unbalance     - Either a scalar static unbalance U_s [kg*m] (legacy), or
+        %                   a struct with fields:
+        %                     .U_s   - Static unbalance m*r_s [kg*m] (required)
+        %                     .U_d   - Dynamic unbalance [kg*m^2] (default: 0)
+        %                     .d_z   - Axial mounting offset [m] (default: 0)
+        %                     .phi_s - Static unbalance phase [rad] (default: 0)
+        %                     .phi_d - Dynamic unbalance phase [rad] (default: 0)
+        %   rotor_inertia - Rotor polar moment of inertia [kg*m^2]
+        %   init_state    - (Optional) Struct with field 'phase' [rad], a scalar
+        %                   initial phase [rad], or []/omitted (defaults to 0 rad).
+        %
+        % OUTPUTS:
+        %   Fx        - Radial disturbance force along X [N] (1 x length(t))
+        %   Fy        - Radial disturbance force along Y [N] (1 x length(t))
+        %   M_theta   - Combined rotational disturbance Mx + Mz [N*m] (1 x length(t))
+        %               (reduces to spin-axis reaction torque Mz when U_d = 0, d_z = 0)
+        %   end_state - (Optional) Struct with fields 'phase' (mod 2*pi [rad]) and
+        %               'rpm' (rpm_end) for phase-continuous batch handoff.
+        %   dist_6dof - (Optional) Struct containing the full 6-DOF interface vector:
+        %               Fx, Fy, Fz [N] and Mx, My, Mz [N*m].
+    
+        % Parse unbalance parameters (struct or legacy scalar)
+            if isstruct(unbalance)
+                if ~isfield(unbalance, 'U_s') || ~isnumeric(unbalance.U_s) || ~isscalar(unbalance.U_s) || ~isfinite(unbalance.U_s)
+                    error('fem:InvalidUnbalance', 'unbalance struct must contain a finite numeric scalar field ''U_s''.');
+                end
+                U_s = double(unbalance.U_s);
+
+                opt_fields = {'U_d', 'd_z', 'phi_s', 'phi_d'};
+                opt_vals   = zeros(1, numel(opt_fields));
+                for k = 1:numel(opt_fields)
+                    fname = opt_fields{k};
+                    if isfield(unbalance, fname) && ~isempty(unbalance.(fname))
+                        val = unbalance.(fname);
+                        if ~isnumeric(val) || ~isscalar(val) || ~isfinite(val)
+                            error('fem:InvalidUnbalance', 'unbalance.%s must be a finite numeric scalar.', fname);
+                        end
+                        opt_vals(k) = double(val);
+                    end
+                end
+                U_d   = opt_vals(1);
+                d_z   = opt_vals(2);
+                phi_s = opt_vals(3);
+                phi_d = opt_vals(4);
+            elseif isnumeric(unbalance) && isscalar(unbalance) && isfinite(unbalance)
+                U_s   = double(unbalance);
+                U_d   = 0.0;
+                d_z   = 0.0;
+                phi_s = 0.0;
+                phi_d = 0.0;
+            else
+                error('fem:InvalidUnbalance', ...
+                    'unbalance must be a finite numeric scalar U_s or a struct with field ''U_s''.');
+            end
 
             % Parse optional initial phase state
             if nargin < 6 || isempty(init_state)
@@ -662,10 +701,10 @@ classdef fem
 
             % Compute elapsed batch time so sweep rate and phase depend on batch duration
             t_elapsed = t - t(1);
-            t_total = t_elapsed(end);
+            t_total   = t_elapsed(end);
 
             omega_start = rpm_start * (pi / 30);
-            omega_end = rpm_end * (pi / 30);
+            omega_end   = rpm_end   * (pi / 30);
 
             if abs(t_total) > 0
                 alpha = (omega_end - omega_start) / t_total;
@@ -673,22 +712,38 @@ classdef fem
                 alpha = 0;
             end
 
-            omega = omega_start + alpha .* t_elapsed;
+            omega    = omega_start + alpha .* t_elapsed;
+            omega_sq = omega.^2;
 
             % Instantaneous rotor angle starting at theta(t(1)) = theta0
             theta_rot = theta0 + omega_start .* t_elapsed + 0.5 * alpha .* (t_elapsed.^2);
+            theta_s   = theta_rot + phi_s;
+            theta_d   = theta_rot + phi_d;
 
-            force_magnitude = unbalance .* (omega.^2);
+            % 6-DOF interface disturbance equations (static + dynamic + axial-offset)
+            Fx = omega_sq .* (U_s .* cos(theta_s));
+            Fy = omega_sq .* (U_s .* sin(theta_s));
+            Fz = zeros(size(t));
 
-            Fx = force_magnitude .* cos(theta_rot);
-            Fy = force_magnitude .* sin(theta_rot);
-            M_theta = (rotor_inertia * alpha) .* ones(size(t));
+            Mx = omega_sq .* (U_d .* cos(theta_d) - d_z .* U_s .* sin(theta_s));
+            My = omega_sq .* (U_d .* sin(theta_d) + d_z .* U_s .* cos(theta_s));
+            Mz = (rotor_inertia * alpha) .* ones(size(t));
+
+            % Combined rotational output for 2D FEM (equals Mz when U_d = 0, d_z = 0)
+            M_theta = Mx + Mz;
 
             % Optional batch handoff state (phase wrapped mod 2*pi for long-run precision)
             if nargout >= 4
                 end_state = struct( ...
                     'phase', mod(theta_rot(end), 2 * pi), ...
-                    'rpm', rpm_end);
+                    'rpm',   rpm_end);
+            end
+
+            % Optional full 6-DOF breakdown
+            if nargout >= 5
+                dist_6dof = struct( ...
+                    'Fx', Fx, 'Fy', Fy, 'Fz', Fz, ...
+                    'Mx', Mx, 'My', My, 'Mz', Mz);
             end
         end
 
