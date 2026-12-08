@@ -2,7 +2,7 @@ classdef viz
     methods (Static)   
     %% ===============================================================================
         
-        function plot_fem_model(model)
+        function figs = plot_fem_model(model)
         % PLOT_FEM_MODEL Visualizes the geometry, relative element stiffness,
         % and relative nodal mass/inertia distribution across 3 subplots.
         %
@@ -86,7 +86,7 @@ classdef viz
         fig_w = 1050;
     
         %% Figure 1: Pure Geometry & Mapping
-        figure('Name', 'FEM - Geometry and Mapping', 'Position', [50, 80, fig_w, fig_h]);
+        figs.geom = figure('Name', 'FEM - Geometry and Mapping', 'Position', [50, 80, fig_w, fig_h]);
         ax1 = axes;
         hold(ax1, 'on'); grid(ax1, 'on'); axis(ax1, 'equal');
         title(ax1, 'Geometry and Mapping');
@@ -117,7 +117,7 @@ classdef viz
         hold(ax1, 'off');
     
         %% Figure 2: Element Stiffness Mapping
-        figure('Name', 'FEM - Element Stiffness', 'Position', [100, 60, fig_w, fig_h]);
+        figs.stiffness = figure('Name', 'FEM - Element Stiffness', 'Position', [100, 60, fig_w, fig_h]);
         ax2 = axes;
         hold(ax2, 'on'); grid(ax2, 'on'); axis(ax2, 'equal');
         title(ax2, 'Element Stiffness (Axial, Shear, Rotational)');
@@ -156,12 +156,12 @@ classdef viz
             scatter(ax2, nodes(i).x, nodes(i).y, 40, 'filled', 'MarkerFaceColor', royal_blue, 'HandleVisibility', 'off');
         end
     
-        draw_callout_labels(ax2, el_xm, el_ym, stiff_labels, stiff_colors, bbox);
         legend(ax2, [h_ax, h_sh, h_rot], 'Location', 'southoutside', 'Orientation', 'horizontal', 'FontSize', 9);
+        draw_callout_labels(ax2, el_xm, el_ym, stiff_labels, stiff_colors, bbox);
         hold(ax2, 'off');
     
         %% Figure 3: Nodal & Element Mass Mapping
-        figure('Name', 'FEM - Nodal & Element Mass', 'Position', [150, 40, fig_w, fig_h]);
+        figs.mass = figure('Name', 'FEM - Nodal & Element Mass', 'Position', [150, 40, fig_w, fig_h]);
         ax3 = axes;
         hold(ax3, 'on'); grid(ax3, 'on'); axis(ax3, 'equal');
         title(ax3, 'Nodal & Element Mass Distribution');
@@ -204,84 +204,10 @@ classdef viz
             mass_colors{idx} = royal_blue;
         end
     
-        draw_callout_labels(ax3, [el_xm, node_x], [el_ym, node_y], mass_labels, mass_colors, bbox);
         legend(ax3, [h_nm, h_em], 'Location', 'southoutside', 'Orientation', 'horizontal', 'FontSize', 9);
+        draw_callout_labels(ax3, [el_xm, node_x], [el_ym, node_y], mass_labels, mass_colors, bbox);
         hold(ax3, 'off');
-    end
-    
-    %% Local Helper: External Callout Labels with Leader Lines
-    function draw_callout_labels(ax, anchors_x, anchors_y, labels, colors, bbox)
-        % Places labels in sorted left/right columns outside the model bounding box
-        % with leader lines pointing back to each (anchor_x, anchor_y).
-        x_min = bbox(1); x_max = bbox(2);
-        y_min = bbox(3); y_max = bbox(4);
-    
-        dx = max(x_max - x_min, 1e-3);
-        dy = max(y_max - y_min, 1e-3);
-        x_mid = 0.5 * (x_min + x_max);
-    
-        % Horizontal margin where text columns sit
-        margin_x = 0.25 * dx;
-        elbow_offset = 0.08 * dx;
-    
-        % Split into left and right groups
-        left_idx  = find(anchors_x < x_mid);
-        right_idx = find(anchors_x >= x_mid);
-    
-        % Helper to lay out one side
-        function place_side(idxs, is_left)
-            if isempty(idxs), return; end
-    
-            % Sort bottom-to-top by anchor Y to prevent leader-line crossings
-            [~, order] = sort(anchors_y(idxs));
-            idxs = idxs(order);
-            n = numel(idxs);
-    
-            % Spread labels evenly across expanded vertical range
-            y_pad = 0.15 * dy;
-            y_targets = linspace(y_min - y_pad, y_max + y_pad, max(n, 2));
-            if n == 1
-                y_targets = anchors_y(idxs(1));
-            end
-    
-            if is_left
-                x_text  = x_min - margin_x;
-                x_elbow = x_text + elbow_offset;
-                h_align = 'right';
-            else
-                x_text  = x_max + margin_x;
-                x_elbow = x_text - elbow_offset;
-                h_align = 'left';
-            end
-    
-            for k = 1:n
-                idx = idxs(k);
-                ax_x = anchors_x(idx);
-                ax_y = anchors_y(idx);
-                ty   = y_targets(k);
-    
-                % Leader line: anchor -> elbow -> text
-                plot(ax, [ax_x, x_elbow, x_text], [ax_y, ty, ty], '-', ...
-                    'Color', [0.6, 0.6, 0.6, 0.7], 'LineWidth', 0.8, 'HandleVisibility', 'off');
-    
-                % Small anchor dot
-                plot(ax, ax_x, ax_y, '.', 'Color', colors{idx}, 'MarkerSize', 6, 'HandleVisibility', 'off');
-    
-                % External label
-                text(ax, x_text, ty, " " + labels(idx) + " ", ...
-                    'FontSize', 7.5, 'Color', colors{idx}, ...
-                    'HorizontalAlignment', h_align, 'VerticalAlignment', 'middle', ...
-                    'Interpreter', 'none');
-            end
         end
-    
-        place_side(left_idx, true);
-        place_side(right_idx, false);
-    
-        % Expand axis limits so external text columns are never clipped
-        xlim(ax, [x_min - 0.85 * dx, x_max + 0.85 * dx]);
-        ylim(ax, [y_min - 0.25 * dy, y_max + 0.25 * dy]);
-    end
 
         %% ===============================================================================
         function plot_rms(model, options, X_or_batch, X_rms, plot_node_ids)
@@ -716,14 +642,14 @@ classdef viz
         %
         % SYNTAX:
         %   viz.plot_mode_shapes(model)
-        %   viz.plot_mode_shapes(model, freq_range)
+        %   viz.plot_mode_shapes(model, freq_list)
         %   viz.plot_mode_shapes(model, node_names)
         %   viz.plot_mode_shapes(model, node_names, participation_pct)
         %
         % Optional filter_arg:
         %   [] or omitted        - Plot all modes.
-        %   numeric scalar       - Plot the mode closest to filter_arg (Hz).
-        %   [f_min, f_max]       - Plot all modes within the specified range (Hz).
+        %   numeric vector       - List of target frequencies (Hz). Plots the closest
+        %                          mode to each frequency in the order listed.
         %   string / cellstr     - Plot only modes where the combined modal kinetic
         %                          energy participation of the listed nodes is >=
         %                          participation_pct.
@@ -753,17 +679,14 @@ classdef viz
         if isempty(filter_arg)
             modes_to_plot = 1:length(fn);
         elseif isnumeric(filter_arg)
-            if length(filter_arg) == 1
-                [~, min_idx] = min(abs(fn - filter_arg));
-                modes_to_plot = min_idx;
-            elseif length(filter_arg) == 2
-                modes_to_plot = find(fn >= filter_arg(1) & fn <= filter_arg(2));
-                if isempty(modes_to_plot)
-                    warning('No modes found in the specified frequency range.');
-                    return;
-                end
-            else
-                error('Numeric freq_range must be empty, a scalar, or a 2-element vector.');
+            if ~isvector(filter_arg) || any(~isfinite(filter_arg))
+                error('Numeric freq_list must be a finite 1D vector of target frequencies (Hz).');
+            end
+            freq_list = filter_arg(:);
+            modes_to_plot = zeros(1, length(freq_list));
+            for k = 1:length(freq_list)
+                [~, min_idx] = min(abs(fn - freq_list(k)));
+                modes_to_plot(k) = min_idx;
             end
         elseif isstring(filter_arg) || ischar(filter_arg) || iscellstr(filter_arg) || ...
                (iscell(filter_arg) && all(cellfun(@(c) ischar(c) || isstring(c), filter_arg)))
@@ -818,7 +741,7 @@ classdef viz
                 return;
             end
         else
-            error('Second argument must be empty, a numeric frequency/range, or a list of node names.');
+            error('Second argument must be empty, a numeric list of frequencies, or a list of node names.');
         end
     
         bg_grey = [0.7 0.7 0.7];
@@ -898,106 +821,149 @@ classdef viz
         fixed_xlim = [global_xmin - left_pad, global_xmax + right_pad];
         fixed_ylim = [global_ymin - y_pad, global_ymax + y_pad];
         
-        figure('Name', 'Mode Shapes', 'Position', [100, 100, 1100, 800]);
-        t_layout = tiledlayout('flow', 'TileSpacing', 'compact', 'Padding', 'compact'); %#ok<NASGU>
+        % Fixed per-tile pixel dimensions so single and multi-mode plots match in size
+        tile_w = 500;
+        tile_h = 380;
+        outer_pad = 30;
+        tile_gap = 20;
         
-        for i = 1:length(modes_to_plot)
-            m_idx = modes_to_plot(i);
-            mode_vec = modes(:, m_idx);
-            scale_factor = scale_factors(m_idx);
+        screen_sz = get(0, 'ScreenSize');
+        avail_w = max(tile_w + 2 * outer_pad, screen_sz(3) - 100);
+        avail_h = max(tile_h + 2 * outer_pad, screen_sz(4) - 140);
+        
+        max_cols = max(1, floor((avail_w - 2 * outer_pad + tile_gap) / (tile_w + tile_gap)));
+        max_rows = max(1, floor((avail_h - 2 * outer_pad + tile_gap) / (tile_h + tile_gap)));
+        max_per_fig = max_cols * max_rows;
+        
+        num_plots = length(modes_to_plot);
+        num_figs = ceil(num_plots / max_per_fig);
+        
+        for fig_idx = 1:num_figs
+            idx_start = (fig_idx - 1) * max_per_fig + 1;
+            idx_end = min(fig_idx * max_per_fig, num_plots);
+            page_modes = modes_to_plot(idx_start:idx_end);
+            k_fig = length(page_modes);
             
-            nexttile;
-            hold on; grid on; axis equal;
-            
-            % Title Generation with Effective Mass Percentage
-            title_str = sprintf('Mode %d: %.3f Hz', m_idx, fn(m_idx));
-            if isfield(model, 'effective_mass_pct') && ~isempty(model.effective_mass_pct)
-                emp = model.effective_mass_pct(m_idx, :);
-                title_str = [title_str, sprintf('\nEff Mass %% [X:%.1f, Y:%.1f, \\theta:%.1f]', emp(1), emp(2), emp(3))];
+            n_cols_fig = min(max_cols, ceil(sqrt(k_fig)));
+            n_rows_fig = ceil(k_fig / n_cols_fig);
+            if n_rows_fig > max_rows
+                n_rows_fig = max_rows;
+                n_cols_fig = ceil(k_fig / n_rows_fig);
             end
-            title(title_str);
             
-            for e = 1:num_elements
-                el = fem.get_element(elements, e);
-                n1_idx = find(node_ids == el.nodes(1));
-                n2_idx = find(node_ids == el.nodes(2));
+            fig_w = n_cols_fig * tile_w + max(0, n_cols_fig - 1) * tile_gap + 2 * outer_pad;
+            fig_h = n_rows_fig * tile_h + max(0, n_rows_fig - 1) * tile_gap + 2 * outer_pad;
+            fig_x = max(20, round((screen_sz(3) - fig_w) / 2));
+            fig_y = max(60, round((screen_sz(4) - fig_h) / 2));
+            
+            if num_figs > 1
+                fig_name = sprintf('Mode Shapes (%d of %d)', fig_idx, num_figs);
+            else
+                fig_name = 'Mode Shapes';
+            end
+            
+            figure('Name', fig_name, 'Position', [fig_x, fig_y, fig_w, fig_h]);
+            t_layout = tiledlayout(n_rows_fig, n_cols_fig, ...
+                'TileSpacing', 'compact', 'Padding', 'compact'); %#ok<NASGU>
+            
+            for i = 1:k_fig
+                m_idx = page_modes(i);
+                mode_vec = modes(:, m_idx);
+                scale_factor = scale_factors(m_idx);
                 
-                plot([nodes(n1_idx).x, nodes(n2_idx).x], ...
-                     [nodes(n1_idx).y, nodes(n2_idx).y], ...
-                     'Color', bg_grey, 'LineWidth', 1);
-            end
-            for n = 1:num_nodes
-                scatter(nodes(n).x, nodes(n).y, 20, 'MarkerEdgeColor', bg_grey, 'MarkerFaceColor', bg_grey);
-            end
-            
-            def_x = zeros(1, num_nodes);
-            def_y = zeros(1, num_nodes);
-            def_theta = zeros(1, num_nodes);
-            
-            for n = 1:num_nodes
-                dofs = mapping(n).global_dofs;
-                def_x(n) = nodes(n).x + mode_vec(dofs(1)) * scale_factor;
-                def_y(n) = nodes(n).y + mode_vec(dofs(2)) * scale_factor;
-                def_theta(n) = mode_vec(dofs(3)) * scale_factor; 
-            end
-            
-            for e = 1:num_elements
-                el = fem.get_element(elements, e);
-                n1_idx = find(node_ids == el.nodes(1));
-                n2_idx = find(node_ids == el.nodes(2));
+                nexttile;
+                hold on; grid on; axis equal;
                 
-                if el.type == "spring"
-                    line_style = '--';
-                else
-                    line_style = '-';
+                % Title Generation with Effective Mass Percentage
+                title_str = sprintf('Mode %d: %.3f Hz', m_idx, fn(m_idx));
+                if isfield(model, 'effective_mass_pct') && ~isempty(model.effective_mass_pct)
+                    emp = model.effective_mass_pct(m_idx, :);
+                    title_str = [title_str, sprintf('\nEff Mass %% [X:%.1f, Y:%.1f, \\theta:%.1f]', emp(1), emp(2), emp(3))];
+                end
+                title(title_str);
+                
+                for e = 1:num_elements
+                    el = fem.get_element(elements, e);
+                    n1_idx = find(node_ids == el.nodes(1));
+                    n2_idx = find(node_ids == el.nodes(2));
+                    
+                    plot([nodes(n1_idx).x, nodes(n2_idx).x], ...
+                         [nodes(n1_idx).y, nodes(n2_idx).y], ...
+                         'Color', bg_grey, 'LineWidth', 1);
+                end
+                for n = 1:num_nodes
+                    scatter(nodes(n).x, nodes(n).y, 20, 'MarkerEdgeColor', bg_grey, 'MarkerFaceColor', bg_grey);
                 end
                 
-                plot([def_x(n1_idx), def_x(n2_idx)], ...
-                     [def_y(n1_idx), def_y(n2_idx)], ...
-                     line_style, 'Color', moss_green, 'LineWidth', 2);
-            end
-            
-            for n = 1:num_nodes
-                scatter(def_x(n), def_y(n), 40, 's', 'MarkerEdgeColor', moss_green, 'MarkerFaceColor', moss_green);
+                def_x = zeros(1, num_nodes);
+                def_y = zeros(1, num_nodes);
+                def_theta = zeros(1, num_nodes);
                 
-                theta = def_theta(n);
-                dx = (rot_line_len/2) * cos(theta);
-                dy = (rot_line_len/2) * sin(theta);
-                
-                plot([def_x(n) - dx, def_x(n) + dx], ...
-                     [def_y(n) - dy, def_y(n) + dy], ...
-                     'k-', 'LineWidth', 1.5);
-            end
-            
-            % Lock all mode plots to the unified global bounds
-            xlim(fixed_xlim);
-            ylim(fixed_ylim);
-            
-            % Display top 10 elements by modal strain energy on the left side
-            if has_strain_energy
-                strain_row = model.element_strain_energy_pct(m_idx, :);
-                [sorted_pct, sort_el_idx] = sort(strain_row, 'descend');
-                top_k = min(10, num_elements);
-                
-                box_lines = cell(top_k + 1, 1);
-                box_lines{1} = 'Top Strain Energy:';
-                for r = 1:top_k
-                    box_lines{r + 1} = sprintf('%d. %s: %.1f%%', ...
-                        r, el_ids(sort_el_idx(r)), sorted_pct(r));
+                for n = 1:num_nodes
+                    dofs = mapping(n).global_dofs;
+                    def_x(n) = nodes(n).x + mode_vec(dofs(1)) * scale_factor;
+                    def_y(n) = nodes(n).y + mode_vec(dofs(2)) * scale_factor;
+                    def_theta(n) = mode_vec(dofs(3)) * scale_factor; 
                 end
                 
-                text(0.02, 0.98, box_lines, ...
-                    'Units', 'normalized', ...
-                    'VerticalAlignment', 'top', ...
-                    'HorizontalAlignment', 'left', ...
-                    'BackgroundColor', [1 1 1], ...
-                    'EdgeColor', [0.4 0.4 0.4], ...
-                    'FontSize', 7.5, ...
-                    'Margin', 4, ...
-                    'Interpreter', 'none');
+                for e = 1:num_elements
+                    el = fem.get_element(elements, e);
+                    n1_idx = find(node_ids == el.nodes(1));
+                    n2_idx = find(node_ids == el.nodes(2));
+                    
+                    if el.type == "spring"
+                        line_style = '--';
+                    else
+                        line_style = '-';
+                    end
+                    
+                    plot([def_x(n1_idx), def_x(n2_idx)], ...
+                         [def_y(n1_idx), def_y(n2_idx)], ...
+                         line_style, 'Color', moss_green, 'LineWidth', 2);
+                end
+                
+                for n = 1:num_nodes
+                    scatter(def_x(n), def_y(n), 40, 's', 'MarkerEdgeColor', moss_green, 'MarkerFaceColor', moss_green);
+                    
+                    theta = def_theta(n);
+                    dx = (rot_line_len/2) * cos(theta);
+                    dy = (rot_line_len/2) * sin(theta);
+                    
+                    plot([def_x(n) - dx, def_x(n) + dx], ...
+                         [def_y(n) - dy, def_y(n) + dy], ...
+                         'k-', 'LineWidth', 1.5);
+                end
+                
+                % Lock all mode plots to the unified global bounds
+                xlim(fixed_xlim);
+                ylim(fixed_ylim);
+                
+                % Display top 10 elements by modal strain energy on the left side
+                if has_strain_energy
+                    strain_row = model.element_strain_energy_pct(m_idx, :);
+                    [sorted_pct, sort_el_idx] = sort(strain_row, 'descend');
+                    top_k = min(10, num_elements);
+                    
+                    box_lines = cell(top_k + 1, 1);
+                    box_lines{1} = 'Top Strain Energy:';
+                    for r = 1:top_k
+                        box_lines{r + 1} = sprintf('%d. %s: %.1f%%', ...
+                            r, el_ids(sort_el_idx(r)), sorted_pct(r));
+                    end
+                    
+                    text(0.02, 0.98, box_lines, ...
+                        'Units', 'normalized', ...
+                        'VerticalAlignment', 'top', ...
+                        'HorizontalAlignment', 'left', ...
+                        'BackgroundColor', [1 1 1], ...
+                        'EdgeColor', [0.4 0.4 0.4], ...
+                        'FontSize', 7.5, ...
+                        'Margin', 4, ...
+                        'Interpreter', 'none');
+                end
+                
+                hold off;
             end
-            
-            hold off;
         end
     end
 
@@ -1188,75 +1154,159 @@ end
 % ===============================================================================
 function draw_callout_labels(ax, anchors_x, anchors_y, labels, colors, bbox)
     % Places labels in sorted left/right columns outside the model bounding box
-    % with leader lines pointing back to each (anchor_x, anchor_y).
+    % and dynamically sizes the figure and axis limits to prevent overlap or clipping.
     x_min = bbox(1); x_max = bbox(2);
     y_min = bbox(3); y_max = bbox(4);
-    
+
     dx = max(x_max - x_min, 1e-3);
     dy = max(y_max - y_min, 1e-3);
     x_mid = 0.5 * (x_min + x_max);
-    
-    % Horizontal margin where text columns sit
-    margin_x = 0.25 * dx;
-    elbow_offset = 0.08 * dx;
-    
-    % Split into left and right groups
-    left_idx  = find(anchors_x < x_mid);
-    right_idx = find(anchors_x >= x_mid);
-    
-    % Helper to lay out one side
-        function place_side(idxs, is_left)
-            if isempty(idxs), return; end
-    
-            % Sort bottom-to-top by anchor Y to prevent leader-line crossings
-            [~, order] = sort(anchors_y(idxs));
-            idxs = idxs(order);
-            n = numel(idxs);
-    
-            % Spread labels evenly across expanded vertical range
-            y_pad = 0.15 * dy;
-            y_targets = linspace(y_min - y_pad, y_max + y_pad, max(n, 2));
-            if n == 1
-                y_targets = anchors_y(idxs(1));
-            end
-    
-            if is_left
-                x_text  = x_min - margin_x;
-                x_elbow = x_text + elbow_offset;
-                h_align = 'right';
-            else
-                x_text  = x_max + margin_x;
-                x_elbow = x_text - elbow_offset;
-                h_align = 'left';
-            end
-    
+    y_mid = 0.5 * (y_min + y_max);
+
+    % Layout tuning parameters (in pixels / points)
+    base_font_size  = 7.5;
+    v_gap_px        = 6;    % Guaranteed vertical gap between adjacent labels
+    leader_px       = 50;   % Horizontal distance from model bbox to text column
+    elbow_px        = 18;   % Horizontal jog from elbow to text
+    outer_pad_px    = 16;   % Outer padding past text edges
+    target_model_px = 450;  % Target pixel size for the larger model dimension
+
+    % Split into left and right groups, sorted bottom-to-top by anchor Y
+    left_idx  = sort_side(find(anchors_x <  x_mid));
+    right_idx = sort_side(find(anchors_x >= x_mid));
+
+    % Pass 1: Create text objects and measure their exact pixel dimensions
+    [left_txt,  left_w,  left_h]  = create_and_measure(left_idx,  'right');
+    [right_txt, right_w, right_h] = create_and_measure(right_idx, 'left');
+
+    % Required column dimensions in pixels
+    left_total_h_px  = sum(left_h)  + max(0, numel(left_h)  - 1) * v_gap_px;
+    right_total_h_px = sum(right_h) + max(0, numel(right_h) - 1) * v_gap_px;
+    left_max_w_px    = max([0, left_w]);
+    right_max_w_px   = max([0, right_w]);
+
+    % Pixels-per-data-unit scale driven by the model geometry
+    s = target_model_px / max(dx, dy);
+
+    % Vertical span: big enough for both the model and the taller label column
+    req_plot_h_px = max([350, left_total_h_px + 2 * outer_pad_px, right_total_h_px + 2 * outer_pad_px]);
+    span_y        = max(dy * 1.2, req_plot_h_px / s);
+    plot_h_px     = span_y * s;
+
+    % Horizontal span: model + leader lines + widest label on each side
+    left_extra_px  = outer_pad_px + (~isempty(left_idx))  * (leader_px + left_max_w_px);
+    right_extra_px = outer_pad_px + (~isempty(right_idx)) * (leader_px + right_max_w_px);
+    plot_w_px      = left_extra_px + (dx * s) + right_extra_px;
+
+    % Resize parent figure to fit the required plot box plus title/axes/legend margins
+    fig = ancestor(ax, 'figure');
+    old_pos = fig.Position;
+    fig_w = ceil(max(plot_w_px / 0.775, plot_w_px + 150));
+    fig_h = ceil(max(plot_h_px / 0.78,  plot_h_px + 200));
+
+    scr = get(groot, 'ScreenSize');
+    fig_x = max(20, min(old_pos(1), scr(3) - fig_w - 20));
+    fig_y = max(40, scr(4) - fig_h - 80);
+    fig.Position = [fig_x, fig_y, fig_w, fig_h];
+
+    % Pass 2: Place labels and leader lines in data coordinates
+    place_side(left_idx,  left_txt,  left_h,  true);
+    place_side(right_idx, right_txt, right_h, false);
+
+    % Set exact axis limits so no text is clipped
+    x_lims = [x_min - left_extra_px / s, x_max + right_extra_px / s];
+    y_lims = [y_mid - 0.5 * span_y,      y_mid + 0.5 * span_y];
+    xlim(ax, x_lims);
+    ylim(ax, y_lims);
+
+    % Fallback: if the OS clamped the figure window to screen size, scale font
+    % proportionally so labels still never overlap
+    drawnow;
+    ax_pos   = getpixelposition(ax);
+    s_actual = min(ax_pos(3) / diff(x_lims), ax_pos(4) / diff(y_lims));
+    if s_actual < 0.98 * s
+        all_txt = [left_txt, right_txt];
+        if ~isempty(all_txt)
+            set(all_txt, 'FontSize', max(4.5, base_font_size * (s_actual / s)));
+        end
+    end
+
+    % --- Nested Helpers ---
+    function sorted_idxs = sort_side(idxs)
+        if isempty(idxs)
+            sorted_idxs = idxs;
+            return;
+        end
+        [~, order] = sort(anchors_y(idxs));
+        sorted_idxs = idxs(order);
+    end
+
+    function [txt_handles, widths_px, heights_px] = create_and_measure(idxs, h_align)
+        n = numel(idxs);
+        txt_handles = gobjects(1, n);
+        widths_px   = zeros(1, n);
+        heights_px  = zeros(1, n);
+        for k = 1:n
+            idx = idxs(k);
+            h = text(ax, 0, 0, " " + labels(idx) + " ", ...
+                'FontSize', base_font_size, ...
+                'Color', colors{idx}, ...
+                'HorizontalAlignment', h_align, ...
+                'VerticalAlignment', 'middle', ...
+                'Interpreter', 'none', ...
+                'Units', 'pixels');
+            ext = h.Extent; % [left, bottom, width_px, height_px]
+            txt_handles(k) = h;
+            widths_px(k)   = ext(3);
+            heights_px(k)  = ext(4);
+        end
+    end
+
+    function place_side(idxs, txt_handles, heights_px, is_left)
+        n = numel(idxs);
+        if n == 0, return; end
+
+        % Stack labels bottom-to-top using each label's actual height + gap
+        h_data   = heights_px / s;
+        gap_data = v_gap_px / s;
+        if n == 1
+            y_targets = anchors_y(idxs(1));
+        else
+            total_h_data = sum(h_data) + (n - 1) * gap_data;
+            y_cursor = y_mid - 0.5 * total_h_data;
+            y_targets = zeros(1, n);
             for k = 1:n
-                idx = idxs(k);
-                ax_x = anchors_x(idx);
-                ax_y = anchors_y(idx);
-                ty   = y_targets(k);
-    
-                % Leader line: anchor -> elbow -> text
-                plot(ax, [ax_x, x_elbow, x_text], [ax_y, ty, ty], '-', ...
-                    'Color', [0.6, 0.6, 0.6, 0.7], 'LineWidth', 0.8, 'HandleVisibility', 'off');
-    
-                % Small anchor dot
-                plot(ax, ax_x, ax_y, '.', 'Color', colors{idx}, 'MarkerSize', 6, 'HandleVisibility', 'off');
-    
-                % External label
-                text(ax, x_text, ty, " " + labels(idx) + " ", ...
-                    'FontSize', 7.5, 'Color', colors{idx}, ...
-                    'HorizontalAlignment', h_align, 'VerticalAlignment', 'middle', ...
-                    'Interpreter', 'none');
+                y_targets(k) = y_cursor + 0.5 * h_data(k);
+                y_cursor     = y_cursor + h_data(k) + gap_data;
             end
         end
-    
-    place_side(left_idx, true);
-    place_side(right_idx, false);
-    
-    % Expand axis limits so external text columns are never clipped
-    xlim(ax, [x_min - 0.85 * dx, x_max + 0.85 * dx]);
-    ylim(ax, [y_min - 0.25 * dy, y_max + 0.25 * dy]);
+
+        if is_left
+            x_text  = x_min - leader_px / s;
+            x_elbow = x_text + elbow_px / s;
+        else
+            x_text  = x_max + leader_px / s;
+            x_elbow = x_text - elbow_px / s;
+        end
+
+        for k = 1:n
+            idx  = idxs(k);
+            ax_x = anchors_x(idx);
+            ax_y = anchors_y(idx);
+            ty   = y_targets(k);
+
+            % Leader line: anchor -> elbow -> text
+            plot(ax, [ax_x, x_elbow, x_text], [ax_y, ty, ty], '-', ...
+                'Color', [0.6, 0.6, 0.6, 0.7], 'LineWidth', 0.8, 'HandleVisibility', 'off');
+
+            % Small anchor dot
+            plot(ax, ax_x, ax_y, '.', 'Color', colors{idx}, 'MarkerSize', 6, 'HandleVisibility', 'off');
+
+            % Move pre-created text object to its final data position
+            txt_handles(k).Units    = 'data';
+            txt_handles(k).Position = [x_text, ty, 0];
+        end
+    end
 end
 
 %% Local Helper: Visual Scaling
