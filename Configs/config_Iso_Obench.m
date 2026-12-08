@@ -9,6 +9,7 @@ function struct_out = config_Iso_Obench()
 
     struct_out = struct();
     struct_out.z = 0.01; % Default global modal damping ratio (1%)
+    Bus = config_bus();
 
     % ======================================================================
     % Material Library (Standard SI: E in Pa, rho_vol in kg/m^3)
@@ -168,8 +169,8 @@ function struct_out = config_Iso_Obench()
 
     % Isolator Leg Nodes (bottom nodes carry m_Iso_bottom)\
     % Isolator bottom interface mass
-    m_Iso_bottom  = 500;                             % [kg]
-    i_Iso_bottom = 160;
+    m_Iso_bottom  = Bus.nodes(2).mass;   % [kg]
+    i_Iso_bottom = Bus.nodes(2).inertia; % [kg*m]
 
     struct_out.nodes(13) = struct(...
         'id', "Iso Beam Bottom Left", ...

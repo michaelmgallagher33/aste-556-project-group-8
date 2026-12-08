@@ -10,52 +10,69 @@ classdef fem
             end
         end
 
-        % ===============================================================================
+        %% ===============================================================================
         
         function model = generate_fem_matrices(model)
-        % GENERATE_FEM_MATRICES Assembles global M, K, and C matrices, mass properties,
-        % natural frequencies, mode shapes, and modal participation factors.
-        %
-        % SYNTAX:
-        %   model = fem.generate_fem_matrices(model)
-        %
-        % INPUTS:
-        %   model - Struct containing structural definitions:
-        %     .nodes (1xN struct array) with fields:
-        %       - id          : String unique node identifier
-        %       - x, y        : Node coordinates [m]
-        %       - mass        : Point translational mass [kg]
-        %       - inertia     : Point rotational mass moment of inertia [kg*m^2]
-        %       - constraints : 1x3 binary array [x, y, theta] (1 = fixed, 0 = free)
-        %       - k_rot       : Point rotational stiffness [N*m/rad]
-        %     .elements (1xM struct array) with fields:
-        %       - id          : String unique element identifier
-        %       - type        : String ("beam", etc.)
-        %       - nodes       : 1x2 string array of connecting node IDs
-        %       - E           : Young's Modulus [Pa]
-        %       - I           : Area Moment of Inertia [m^4]
-        %       - A           : Cross-sectional Area [m^2]
-        %       - rho         : Mass density per unit length [kg/m]
-        %       - k_discrete  : Discrete spring stiffness (if non-beam) [N/m]
-        %       - c_damping   : Optional 1x3 array [x_damp, y_damp, theta_damp]
-        %                       in local element coordinates that overrides model.z.
-        %                       Use [] or omit to use global z; NaN entries also
-        %                       fall back to global z.
-        %     .z - Global damping ratio (e.g., 0.01 for 1%, 0.25 for 25%).
-        %     
-        %
-        % OUTPUTS:
-        %   model - Updated input struct with appended fields:
-        %     .K       : Global Stiffness Matrix (3N x 3N) [N/m, N*m/rad]
-        %     .M       : Global Consistent Mass Matrix (3N x 3N) [kg, kg*m^2]
-        %     .C       : Global Damping Matrix (3N x 3N) [N/(m/s), N*m/(rad/s)]
-        %     .mapping : 1xN struct array linking node IDs to global DOF indices
-        %                Fields: .node_id, .global_dofs (1x3 array: [x, y, theta])
-        %     .fn      : Natural Frequencies of all system modes (3Nx1)
-        %     .modes   : All system mode shapes (3Nx3N)
-        %
-        % DEPENDENCIES:
-        %   None (Built-in MATLAB functions only)
+            % GENERATE_FEM_MATRICES Assembles global M, K, and C matrices, mass properties,
+            % natural frequencies, mode shapes, modal participation factors, and element
+            % modal strain energy percentages.
+            %
+            % SYNTAX:
+            %   model = fem.generate_fem_matrices(model)
+            %
+            % INPUTS:
+            %   model - Struct containing structural definitions:
+            %     .nodes (1xN struct array) with fields:
+            %       - id          : String unique node identifier
+            %       - x, y        : Node coordinates [m]
+            %       - mass        : Point translational mass [kg]
+            %       - inertia     : Point rotational mass moment of inertia [kg*m^2]
+            %       - constraints : 1x3 binary array [x, y, theta] (1 = fixed, 0 = free)
+            %       - k_rot       : Point rotational stiffness [N*m/rad]
+            %     .elements (1xM cell array of structs or struct array) with fields:
+            %       - id          : String unique element identifier
+            %       - type        : String ("beam" or "spring")
+            %       - nodes       : 1x2 string array of connecting node IDs
+            %       - E           : Young's Modulus [Pa] (beam)
+            %       - I           : Area Moment of Inertia [m^4] (beam)
+            %       - A           : Cross-sectional Area [m^2] (beam)
+            %       - rho         : Mass density per unit length [kg/m] (beam)
+            %       - k_spring    : 1x3 local stiffness [ka, ks, kt] [N/m, N/m, N*m/rad] (spring)
+            %       - c_damping   : Optional 1x3 array [x_damp, y_damp, theta_damp]
+            %                       in local element coordinates that overrides model.z.
+            %                       Use [] or omit to use global z; NaN entries also
+            %                       fall back to global z.
+            %     .z     - Global damping ratio (e.g., 0.01 for 1%, 0.25 for 25%).
+            %              Defaults to 0 if omitted or empty.
+            %     .f_ref - Optional reference frequency [Hz] for scaling incremental
+            %              c_damping overrides. Defaults to the first flexible mode.
+            %
+            % OUTPUTS:
+            %   model - Updated input struct with appended fields (N = num nodes,
+            %           M = num elements, n_f = num free DOFs / modes):
+            %     .z                         : Applied global damping ratio (scalar)
+            %     .mapping                   : 1xN struct array linking node IDs to global DOF indices
+            %                                  Fields: .node_id, .global_dofs (1x3 array: [x, y, theta])
+            %     .free_dofs                 : Unconstrained global DOF indices (n_f x 1)
+            %     .fixed_dofs                : Constrained global DOF indices ((3N - n_f) x 1)
+            %     .K                         : Global Stiffness Matrix (3N x 3N) [N/m, N*m/rad]
+            %     .M                         : Global Consistent Mass Matrix (3N x 3N) [kg, kg*m^2]
+            %     .C                         : Global Damping Matrix (3N x 3N) [N/(m/s), N*m/(rad/s)]
+            %     .phi_matrix                : Rigid-body transformation matrix (3N x 3) [X, Y, Z_rot]
+            %     .M_total                   : Total system mass [kg]
+            %     .I_total                   : Total rotational inertia about CG [kg*m^2]
+            %     .CG                        : Center of gravity coordinates [X_cg, Y_cg] (1 x 2) [m]
+            %     .fn                        : Natural frequencies of all free-DOF modes (n_f x 1) [Hz]
+            %     .modes                     : Mass-normalized mode shapes, 0 at fixed DOFs (3N x n_f)
+            %     .participation_factors     : Modal participation factors (n_f x 3) [X, Y, theta]
+            %     .effective_mass            : Modal effective mass (n_f x 3) [kg, kg, kg*m^2]
+            %     .effective_mass_pct        : Modal effective mass percentages (n_f x 3) [%]
+            %     .element_strain_energy_pct : Percent modal strain energy per element (n_f x M) [%]
+            %                                  Row m = mode m, Column i = element i
+            %                                  (0 for rigid-body modes with fn <= 1e-4 Hz)
+            %
+            % DEPENDENCIES:
+            %   None (Built-in MATLAB functions only)
 
         % Extract arrays for easier referencing
         nodes = model.nodes;
@@ -98,11 +115,12 @@ classdef fem
         
         model.mapping = dof_map;
         
-        % 2. Initialize Global Matrices and Element Caches (for damping assembly)
+        % 2. Initialize Global Matrices and Element Caches (for damping & strain energy)
         K_global = zeros(num_dofs, num_dofs);
         M_global = zeros(num_dofs, num_dofs);
         
         el_k_local = cell(1, num_elements);
+        el_K_global = cell(1, num_elements);
         el_T = cell(1, num_elements);
         el_dofs = cell(1, num_elements);
         
@@ -182,8 +200,9 @@ classdef fem
             % Identify Global DOFs for Assembly
             dofs = [dof_map(n1_idx).global_dofs, dof_map(n2_idx).global_dofs];
             
-            % Cache element stiffness, transform, and DOFs for damping matrix assembly
+            % Cache element stiffness, transform, and DOFs for damping & strain energy
             el_k_local{i} = k_local;
+            el_K_global{i} = K_e;
             el_T{i} = T;
             el_dofs{i} = dofs;
     
@@ -327,8 +346,28 @@ classdef fem
         M_rb_diag = diag(M_rb)';
         M_rb_diag(M_rb_diag < 1e-12) = 1; 
         effective_mass_pct = (effective_mass ./ M_rb_diag) * 100;
+        
+        % 9. Calculate Percent Modal Strain Energy per Element
+        %    Total modal energy for mass-normalized modes: 0.5 * (2*pi*fn)^2
+        num_modes = length(fn_sorted);
+        total_modal_energy = 0.5 * (omega_sorted).^2;
+        valid_modes = fn_sorted > 1e-4; % Exclude rigid-body modes (avoid 0/0)
+        
+        element_strain_energy_pct = zeros(num_modes, num_elements);
+        if any(valid_modes)
+            for i = 1:num_elements
+                dofs = el_dofs{i};
+                K_e = el_K_global{i};
+                phi_e = modes_sorted(dofs, valid_modes); % 6 x num_valid_modes
+                
+                % Vectorized 0.5 * phi_e' * K_e * phi_e across all valid modes
+                el_energy = 0.5 * real(sum(phi_e .* (K_e * phi_e), 1))';
+                element_strain_energy_pct(valid_modes, i) = ...
+                    100 * (el_energy ./ total_modal_energy(valid_modes));
+            end
+        end
     
-        % 9. Pack outputs back into the struct
+        % 10. Pack outputs back into the struct
         model.z = z_global;
         model.free_dofs = free_dofs;
         model.fixed_dofs = fixed_dofs;
@@ -344,9 +383,10 @@ classdef fem
         model.participation_factors = participation_factors;
         model.effective_mass = effective_mass;
         model.effective_mass_pct = effective_mass_pct;
+        model.element_strain_energy_pct = element_strain_energy_pct;
         end
     
-    % ===============================================================================
+    %% ===============================================================================
 
         function [X_rms, X, V, x_end] = calculate_rms(model, options, x0)
             % CALCULATE_PLOT_RMS Simulates time-domain dynamic response on free DOFs
@@ -476,7 +516,7 @@ classdef fem
             end
         end
 
-        % ===============================================================================
+        %% ===============================================================================
 
         function combined_model = merge_fem_models(varargin)
             % MERGE_FEM_MODELS Combines multiple sub-structure models based on spatial
@@ -607,7 +647,7 @@ classdef fem
             combined_model = fem.generate_fem_matrices(combined_model);
         end
         
-        %% =============================================================================== 
+        %%% =============================================================================== 
         function [Fx, Fy, M_theta, end_state, dist_6dof] = generate_rwa_disturbance(t, rpm_start, rpm_end, unbalance, rotor_inertia, init_state)
         % GENERATE_RWA_DISTURBANCE Generates phase-continuous time-domain force and
         % torque profiles for a Reaction Wheel Assembly (RWA) using the 6-DOF static
@@ -747,7 +787,7 @@ classdef fem
             end
         end
 
-        %% =============================================================================== 
+        %%% =============================================================================== 
         function [error_total, components] = calculate_optical_pointing_error(model, X, optical_nodes)
             % CALCULATE_OPTICAL_POINTING_ERROR Converts raw global DOF time-history
             % response into the optical pointing error metric (radians).
@@ -855,7 +895,7 @@ classdef fem
             error_total = components.total;
         end
 
-        %% =============================================================================== 
+        %%% =============================================================================== 
         function [A, B, C, D] = build_state_space(model, options, optical_nodes, zeta)
         % BUILD_STATE_SPACE Constructs the continuous-time state-space matrices
         % (A, B, C, D) tailored for calculating optical pointing error.
@@ -969,7 +1009,7 @@ classdef fem
             D = zeros(1, num_inputs);
         end
 
-        %% =============================================================================== 
+        %%% =============================================================================== 
         function rms_error = compute_psd_rms(A, B, C, D, f_range, input_idx)
             % COMPUTE_PSD_RMS Integrates a noise Power Spectral Density (PSD) profile
             % over a frequency range using the system's transfer function to find
@@ -1024,7 +1064,7 @@ classdef fem
             rms_error = sqrt(variance);
         end
 
-        % ===============================================================================
+        %% ===============================================================================
 
         function [X_rms, X, V, x_end] = numeric_sim(model, options, x0)
         % NUMERIC_SIM Numerically simulates time-domain dynamic response on free DOFs
@@ -1167,7 +1207,645 @@ classdef fem
         end
 
     
-        % ===============================================================================
+        %% ===============================================================================
+
+        function run_summary = run_batched_sim(model, propagator, disturbance_config_fn, total_duration, fs, batch_duration, rpm_start, run_name)
+        % RUN_BATCHED_SIM Orchestrates long-duration dynamic simulations in
+        % bounded-memory sequential batches.
+        %
+        % SYNTAX:
+        %   run_summary = fem.run_batched_sim(model, propagator, disturbance_config_fn, ...
+        %       total_duration, fs, batch_duration, rpm_start, run_name)
+        %
+        % INPUTS:
+        %   model                 - Populated System Model Struct (.K, .M, .C, .mapping, .free_dofs)
+        %   propagator            - Function handle: [X_rms, X, V, x_end] = propagator(model, options, x0)
+        %   disturbance_config_fn - Function handle matching the RWA options config contract:
+        %                           [options, srp_info, end_state] = fn(t_sim, fs, rpm_start, init_state)
+        %                           (Also supports 2-arg callbacks: [forces, end_state] = fn(t_sim, init_state))
+        %   total_duration        - Total simulation duration [s] (> 0)
+        %   fs                    - Sampling frequency [Hz] (> 0)
+        %   batch_duration        - Nominal per-batch duration [s] (> 0)
+        %   rpm_start             - Initial rotor speed [RPM] seeding batch 1
+        %   run_name              - Directory name/path for run_manifest.mat and batch_XXXX.mat files
+        %
+        % OUTPUTS:
+        %   run_summary - Lightweight summary struct containing:
+        %                 .run_dir, .num_batches, .batches_skipped, .batches_executed,
+        %                 .global_X_rms, .x_end, .dist_state_end
+    
+            % 1. Validate inputs
+            if ~isstruct(model) || ~all(isfield(model, {'K', 'M', 'C', 'mapping'}))
+                error('fem:InvalidModel', ...
+                    'model must be a populated System Model Struct containing K, M, C, and mapping.');
+            end
+            if ~isa(propagator, 'function_handle')
+                error('fem:InvalidPropagator', 'propagator must be a function handle.');
+            end
+            if ~isa(disturbance_config_fn, 'function_handle')
+                error('fem:InvalidDisturbanceConfig', 'disturbance_config_fn must be a function handle.');
+            end
+            if ~isnumeric(total_duration) || ~isscalar(total_duration) || ~isfinite(total_duration) || total_duration <= 0
+                error('fem:InvalidParameter', 'total_duration must be a finite positive scalar.');
+            end
+            if ~isnumeric(fs) || ~isscalar(fs) || ~isfinite(fs) || fs <= 0
+                error('fem:InvalidParameter', 'fs must be a finite positive scalar.');
+            end
+            if ~isnumeric(batch_duration) || ~isscalar(batch_duration) || ~isfinite(batch_duration) || batch_duration <= 0
+                error('fem:InvalidParameter', 'batch_duration must be a finite positive scalar.');
+            end
+            if ~isnumeric(rpm_start) || ~isscalar(rpm_start) || ~isfinite(rpm_start)
+                error('fem:InvalidParameter', 'rpm_start must be a finite numeric scalar.');
+            end
+            if ~(ischar(run_name) || (isstring(run_name) && isscalar(run_name))) || isempty(strtrim(char(run_name)))
+                error('fem:InvalidParameter', 'run_name must be a non-empty string or character vector.');
+            end
+    
+            run_dir = char(strtrim(run_name));
+            n_dofs = size(model.K, 1);
+            if isfield(model, 'free_dofs') && ~isempty(model.free_dofs)
+                n_free_dofs = length(model.free_dofs);
+            else
+                n_free_dofs = n_dofs;
+            end
+    
+            % 2. Compute drift-free integer sample counts and batch schedule
+            N_total = round(double(total_duration) * double(fs));
+            N_batch = round(double(batch_duration) * double(fs));
+            if N_total < 1
+                error('fem:InvalidParameter', 'round(total_duration * fs) must be at least 1 sample.');
+            end
+            if N_batch < 1
+                error('fem:InvalidParameter', 'round(batch_duration * fs) must be at least 1 sample.');
+            end
+    
+            num_batches = ceil(N_total / N_batch);
+            pad_width = max(4, floor(log10(num_batches)) + 1);
+            batch_fmt = sprintf('batch_%%0%dd.mat', pad_width);
+    
+            % 3. Prepare run directory and clean up any incomplete *.tmp.mat artifacts
+            if ~exist(run_dir, 'dir')
+                mkdir(run_dir);
+            end
+            tmp_files = dir(fullfile(run_dir, '*.tmp.mat'));
+            for i = 1:numel(tmp_files)
+                delete(fullfile(run_dir, tmp_files(i).name));
+            end
+    
+            % 4. Create or verify run_manifest.mat
+            manifest_path = fullfile(run_dir, 'run_manifest.mat');
+            expected_manifest = struct( ...
+                'total_duration',  double(total_duration), ...
+                'fs',              double(fs), ...
+                'batch_duration',  double(batch_duration), ...
+                'rpm_start',       double(rpm_start), ...
+                'num_batches',     double(num_batches), ...
+                'propagator_name', func2str(propagator), ...
+                'n_dofs',          double(n_dofs), ...
+                'n_free_dofs',     double(n_free_dofs));
+    
+            if exist(manifest_path, 'file') == 2
+                fem.verify_manifest(manifest_path, expected_manifest);
+            else
+                existing_batches = dir(fullfile(run_dir, 'batch_*.mat'));
+                if ~isempty(existing_batches)
+                    error('fem:ManifestMismatch', ...
+                        'Found existing batch files in "%s" without a run_manifest.mat. Aborting to prevent corruption.', ...
+                        run_dir);
+                end
+                tmp_manifest_path = fullfile(run_dir, 'run_manifest.tmp.mat');
+                save(tmp_manifest_path, '-struct', 'expected_manifest', '-v7.3');
+                movefile(tmp_manifest_path, manifest_path, 'f');
+            end
+    
+            % 5. Scan existing batches for contiguous resume & detect any gaps
+            global_sum_sq = zeros(n_dofs, 1);
+            global_n_samples = 0;
+            batches_skipped = 0;
+            x_curr = zeros(2 * n_dofs, 1);
+            dist_state_curr = struct('phase', 0.0, 'rpm', double(rpm_start));
+    
+            first_missing_idx = [];
+            for k = 1:num_batches
+                batch_path = fullfile(run_dir, sprintf(batch_fmt, k));
+                if exist(batch_path, 'file') == 2
+                    if ~isempty(first_missing_idx)
+                        error('fem:BatchGapDetected', ...
+                            'Non-contiguous batch files in "%s": batch %d is missing while batch %d exists.', ...
+                            run_dir, first_missing_idx, k);
+                    end
+                    meta = fem.validate_batch_file(batch_path, n_dofs, k);
+                    global_sum_sq = global_sum_sq + double(meta.sum_sq(:));
+                    global_n_samples = global_n_samples + double(meta.n_samples);
+                    x_curr = double(meta.x_end(:));
+                    dist_state_curr = struct( ...
+                        'phase', double(meta.dist_state_end.phase), ...
+                        'rpm',   double(meta.dist_state_end.rpm));
+                    batches_skipped = batches_skipped + 1;
+                else
+                    if isempty(first_missing_idx)
+                        first_missing_idx = k;
+                    end
+                end
+            end
+    
+            if batches_skipped > 0
+                fprintf('[run_batched_sim] Resuming "%s": verified %d/%d existing batches (starting at batch %d).\n', ...
+                    run_dir, batches_skipped, num_batches, min(batches_skipped + 1, num_batches));
+            end
+    
+            % Determine disturbance callback calling convention once
+            try
+                cb_nargin = nargin(disturbance_config_fn);
+                cb_nargout = nargout(disturbance_config_fn);
+            catch
+                cb_nargin = -1;
+                cb_nargout = -1;
+            end
+    
+            % 6. Execute remaining batches sequentially with bounded memory
+            batches_executed = 0;
+            start_batch = batches_skipped + 1;
+            exec_tic = tic;
+    
+            for k = start_batch:num_batches
+                % Drift-free integer sample indices; k > 1 overlaps previous final sample for seam continuity
+                if k == 1
+                    idx_start = 0;
+                else
+                    idx_start = (k - 1) * N_batch;
+                end
+                idx_end = min(k * N_batch, N_total);
+                sample_idx = idx_start:idx_end;
+                t_sim = sample_idx / double(fs);
+    
+                % Invoke disturbance configuration wrapper
+                if cb_nargin == 2
+                    if cb_nargout == 3
+                        [options, ~, dist_state_end] = disturbance_config_fn(t_sim, dist_state_curr);
+                    else
+                        [dist_out, dist_state_end] = disturbance_config_fn(t_sim, dist_state_curr);
+                        if isstruct(dist_out) && isfield(dist_out, 't') && isfield(dist_out, 'forces')
+                            options = dist_out;
+                        else
+                            options = struct('t', t_sim, 'forces', dist_out);
+                        end
+                    end
+                else
+                    % Standard SRP-driven RWA config contract:
+                    % [struct_out, srp_info, end_state] = fn(sim_time, fs, rpm_start, init_state)
+                    [options, ~, dist_state_end] = disturbance_config_fn( ...
+                        t_sim, double(fs), dist_state_curr.rpm, dist_state_curr);
+                end
+    
+                if ~isstruct(options) || ~isfield(options, 't')
+                    error('fem:InvalidDisturbanceOutput', ...
+                        'disturbance_config_fn must return a simulation options struct containing field ''t'' (batch %d).', k);
+                end
+                if length(options.t) ~= length(t_sim)
+                    error('fem:InvalidDisturbanceOutput', ...
+                        'disturbance_config_fn returned options.t of length %d, expected %d (batch %d).', ...
+                        length(options.t), length(t_sim), k);
+                end
+                fem.validate_dist_state(dist_state_end, sprintf('disturbance_config_fn output at batch %d', k));
+    
+                % Propagate structural response from x_curr
+                [~, X_sim, V_sim, x_end] = propagator(model, options, x_curr);
+    
+                if ~isequal(size(X_sim), [n_dofs, length(t_sim)]) || ~isequal(size(V_sim), [n_dofs, length(t_sim)])
+                    error('fem:InvalidPropagatorOutput', ...
+                        'Propagator returned unexpected X/V dimensions at batch %d. Expected %dx%d.', ...
+                        k, n_dofs, length(t_sim));
+                end
+                x_end = double(x_end(:));
+                if length(x_end) ~= 2 * n_dofs || ~all(isfinite(x_end))
+                    error('fem:InvalidPropagatorOutput', ...
+                        'Propagator returned an invalid or non-finite x_end at batch %d.', k);
+                end
+    
+                % Deduplicate overlapping seam sample for k > 1
+                if k > 1
+                    t = t_sim(2:end);
+                    X = X_sim(:, 2:end);
+                    V = V_sim(:, 2:end);
+                else
+                    t = t_sim;
+                    X = X_sim;
+                    V = V_sim;
+                end
+                clear X_sim V_sim t_sim options;
+    
+                % Compute deduplicated batch metadata and exact sum of squares
+                batch_idx = double(k);
+                t_start = double(t(1));
+                t_end = double(t(end));
+                n_samples = double(size(X, 2));
+                sum_sq = sum(X.^2, 2);
+                X_rms = sqrt(sum_sq / n_samples);
+                dist_state_end = struct( ...
+                    'phase', double(dist_state_end.phase), ...
+                    'rpm',   double(dist_state_end.rpm));
+    
+                % Atomic -v7.3 persistence (write temp file, then move into place)
+                batch_filename = sprintf(batch_fmt, k);
+                batch_path = fullfile(run_dir, batch_filename);
+                tmp_batch_path = fullfile(run_dir, [batch_filename(1:end-4), '.tmp.mat']);
+    
+                save(tmp_batch_path, ...
+                    'batch_idx', 't_start', 't_end', 't', 'X', 'V', ...
+                    'X_rms', 'sum_sq', 'n_samples', 'x_end', 'dist_state_end', ...
+                    '-v7.3');
+                movefile(tmp_batch_path, batch_path, 'f');
+    
+                % Update running global accumulators and next-batch handoff states
+                global_sum_sq = global_sum_sq + sum_sq;
+                global_n_samples = global_n_samples + n_samples;
+                x_curr = x_end;
+                dist_state_curr = dist_state_end;
+                batches_executed = batches_executed + 1;
+    
+                % Explicitly release large transient arrays before next batch
+                clear t X V X_rms sum_sq;
+    
+                % Console progress and wall-clock ETA
+                elapsed_exec = toc(exec_tic);
+                batches_remaining = num_batches - k;
+                eta_str = fem.format_eta((elapsed_exec / batches_executed) * batches_remaining);
+                fprintf('[Batch %d/%d] t=[%.2f, %.2f]s | RPM=%.2f | Saved %s | ETA: %s\n', ...
+                    k, num_batches, t_start, t_end, dist_state_curr.rpm, batch_filename, eta_str);
+            end
+    
+            % 7. Assemble lightweight run summary
+            global_X_rms = sqrt(global_sum_sq / global_n_samples);
+    
+            run_summary = struct( ...
+                'run_dir',          run_dir, ...
+                'num_batches',      double(num_batches), ...
+                'batches_skipped',  double(batches_skipped), ...
+                'batches_executed', double(batches_executed), ...
+                'global_X_rms',     global_X_rms, ...
+                'x_end',            x_curr, ...
+                'dist_state_end',   dist_state_curr);
+        end
+    
+        %%% ===============================================================================
+        function pointing_summary = summarize_batched_pointing_error( ...
+        model, run_or_summary, optical_nodes, threshold, window_size, bin_dt)
+        % SUMMARIZE_BATCHED_POINTING_ERROR Stream-aggregates pointing error from
+        % persisted batch_XXXX.mat files without loading full timelines into RAM.
+        %
+        % If pointing_summary.mat already exists inside the batch folder, it is
+        % loaded and returned directly without recalculating. Otherwise, batches
+        % are streamed, input disturbance frequency (Hz) is linearly interpolated
+        % across each batch for all error bins, and the resulting struct is saved
+        % atomically to pointing_summary.mat inside the batch folder.
+        
+        % --- 1. Defaults & Run Directory Resolution (matches viz.plot_rms) ---
+        if nargin < 4 || isempty(threshold),   threshold   = 1.88e-3; end
+        if nargin < 5 || isempty(window_size), window_size = 30;      end
+        if nargin < 6 || isempty(bin_dt),      bin_dt      = 1.0;     end
+        
+        n_dof = length(model.mapping) * 3;
+        
+        if isstruct(run_or_summary) && isfield(run_or_summary, 'run_dir')
+            run_name_str = string(run_or_summary.run_dir);
+        elseif ischar(run_or_summary) || (isstring(run_or_summary) && isscalar(run_or_summary))
+            run_name_str = strtrim(string(run_or_summary));
+        else
+            error('fem:InvalidRunInput', ...
+                'run_or_summary must be a batch folder name/path or a run_summary struct.');
+        end
+        
+        % Resolve batch directory in current folder (or direct path)
+        if exist(char(run_name_str), 'dir') == 7
+            run_dir = char(run_name_str);
+        elseif exist(fullfile(pwd, char(run_name_str)), 'dir') == 7
+            run_dir = fullfile(pwd, char(run_name_str));
+        else
+            error('fem:BatchDirNotFound', ...
+                'Batch run folder "%s" was not found in the current directory (%s).', ...
+                run_name_str, pwd);
+        end
+        
+        % --- 2. Check for Cached pointing_summary.mat ---
+        summary_path = fullfile(run_dir, 'pointing_summary.mat');
+        if exist(summary_path, 'file') == 2
+            cached = load(summary_path, 'pointing_summary');
+            if isfield(cached, 'pointing_summary') && isstruct(cached.pointing_summary)
+                pointing_summary = cached.pointing_summary;
+                pointing_summary.run_dir = run_dir; % Keep path current if folder moved
+                fprintf('[summarize_pointing_error] Found existing cache "%s". Returning saved summary.\n', ...
+                    summary_path);
+                return;
+            else
+                warning('fem:InvalidSummaryCache', ...
+                    'Existing "%s" does not contain a valid pointing_summary struct. Recalculating.', ...
+                    summary_path);
+            end
+        end
+        
+        % --- 3. Discover Batch Files & Manifest Metadata ---
+        manifest_path = fullfile(run_dir, 'run_manifest.mat');
+        rpm_prev = NaN;
+        
+        if exist(manifest_path, 'file') == 2
+            m_vars = who('-file', manifest_path);
+            m_info = load(manifest_path, 'total_duration', 'fs', 'num_batches', 'n_dofs');
+            if any(strcmp(m_vars, 'rpm_start'))
+                m_rpm = load(manifest_path, 'rpm_start');
+                rpm_prev = m_rpm.rpm_start;
+            else
+                warning('fem:MissingManifestRpmStart', ...
+                    'run_manifest.mat does not contain rpm_start; Batch 1 bin_dist_hz will be NaN.');
+            end
+        
+            if isfield(m_info, 'n_dofs') && m_info.n_dofs ~= n_dof
+                error('fem:BatchDofMismatch', ...
+                    'Model has %d DOFs, but batch run "%s" was generated with %d DOFs.', ...
+                    n_dof, run_name_str, m_info.n_dofs);
+            end
+            total_duration = m_info.total_duration;
+            fs             = m_info.fs;
+            num_batches    = m_info.num_batches;
+            pad_width      = max(4, strlength(string(num_batches)));
+            batch_fmt      = sprintf('batch_%%0%dd.mat', pad_width);
+        
+            batch_files = strings(1, num_batches);
+            for k = 1:num_batches
+                fpath = fullfile(run_dir, sprintf(batch_fmt, k));
+                if exist(fpath, 'file') ~= 2
+                    error('fem:MissingBatchFile', ...
+                        'Expected batch file "%s" was not found in "%s".', ...
+                        sprintf(batch_fmt, k), run_dir);
+                end
+                batch_files(k) = string(fpath);
+            end
+        else
+            file_list = dir(fullfile(run_dir, 'batch_*.mat'));
+            if isempty(file_list)
+                error('fem:NoBatchFiles', ...
+                    'No batch_*.mat files found in "%s".', run_dir);
+            end
+            [~, sort_idx] = sort({file_list.name});
+            file_list     = file_list(sort_idx);
+            num_batches   = length(file_list);
+            batch_files   = strings(1, num_batches);
+            for k = 1:num_batches
+                batch_files(k) = string(fullfile(run_dir, file_list(k).name));
+            end
+        
+            warning('fem:MissingManifestRpmStart', ...
+                'run_manifest.mat not found; Batch 1 bin_dist_hz will be NaN.');
+        
+            % Infer fs and total_duration cheaply from first/last batch files
+            mf_first = matfile(char(batch_files(1)), 'Writable', false);
+            sz_first = size(mf_first, 't');
+            if max(sz_first) >= 2
+                if sz_first(1) == 1
+                    t_pair = mf_first.t(1, 1:2);
+                else
+                    t_pair = mf_first.t(1:2, 1);
+                end
+                fs = 1 / (t_pair(2) - t_pair(1));
+            else
+                fs = NaN;
+            end
+        
+            last_path = char(batch_files(end));
+            last_vars = who('-file', last_path);
+            if any(strcmp(last_vars, 't_end'))
+                tmp_end = load(last_path, 't_end');
+                total_duration = tmp_end.t_end;
+            else
+                mf_last = matfile(last_path, 'Writable', false);
+                sz_last = size(mf_last, 't');
+                total_duration = mf_last.t(sz_last(1), sz_last(2));
+            end
+            clear mf_first mf_last;
+        end
+        
+        % --- 4. Build Minimal Optical Sub-Model for Partial HDF5 Loading ---
+        sm_id   = string(optical_nodes.sm_id);
+        pm_ids  = string(optical_nodes.pm_ids(:));
+        opt_ids = unique([sm_id; pm_ids], 'stable');
+        
+        node_ids    = string({model.nodes.id});
+        mapping_ids = string({model.mapping.node_id});
+        
+        n_opt_nodes = numel(opt_ids);
+        sub_nodes   = repmat(model.nodes(1), 1, n_opt_nodes);
+        sub_mapping = struct('node_id', cell(1, n_opt_nodes), 'global_dofs', cell(1, n_opt_nodes));
+        
+        % Track only the DOF rows actually needed: SM (theta) and PM (y, theta)
+        src_dofs = [];
+        dst_dofs = [];
+        
+        for i = 1:n_opt_nodes
+            nid   = opt_ids(i);
+            n_idx = find(node_ids == nid, 1);
+            m_idx = find(mapping_ids == nid, 1);
+            if isempty(n_idx) || isempty(m_idx)
+                error('fem:UnknownOpticalNode', ...
+                    'Optical node "%s" not found in model.nodes or model.mapping.', nid);
+            end
+        
+            sub_nodes(i) = model.nodes(n_idx);
+            local_dofs   = (3*(i - 1) + 1) : (3*i);
+            sub_mapping(i).node_id     = model.mapping(m_idx).node_id;
+            sub_mapping(i).global_dofs = local_dofs;
+        
+            orig_dofs = model.mapping(m_idx).global_dofs; % [x, y, theta]
+            if any(pm_ids == nid)
+                src_dofs = [src_dofs, orig_dofs(2), orig_dofs(3)]; %#ok<AGROW>
+                dst_dofs = [dst_dofs, local_dofs(2), local_dofs(3)]; %#ok<AGROW>
+            elseif nid == sm_id
+                src_dofs = [src_dofs, orig_dofs(3)]; %#ok<AGROW>
+                dst_dofs = [dst_dofs, local_dofs(3)]; %#ok<AGROW>
+            end
+        end
+        
+        sub_model.nodes   = sub_nodes;
+        sub_model.mapping = sub_mapping;
+        n_sub_dofs        = 3 * n_opt_nodes;
+        
+        % --- 5. Pre-Allocate Bounded Reduction Buffers ---
+        n_bins    = max(1, ceil(total_duration / bin_dt));
+        n_windows = max(1, ceil(total_duration / window_size));
+        
+        bin_t_full   = min(((0:n_bins-1) + 0.5) * bin_dt, total_duration);
+        bin_max_err  = -inf(1, n_bins);
+        bin_min_err  =  inf(1, n_bins);
+        bin_dist_hz  =  nan(1, n_bins);
+        bin_has_data = false(1, n_bins);
+        
+        win_max_err  = -inf(1, n_windows);
+        win_has_data = false(1, n_windows);
+        
+        sum_sq_total    = 0;
+        sum_sq_sm       = 0;
+        sum_sq_pm       = 0;
+        n_total_samples = 0;
+        global_max_err  = -inf;
+        t_at_max_err    = NaN;
+        t_prev_end      = NaN;
+        warned_no_dist  = false;
+        
+        t_wall = tic;
+        
+        % --- 6. Stream Batches ---
+        for k = 1:num_batches
+            batch_path = char(batch_files(k));
+        
+            % Partial HDF5 load: read only t, dist_state_end, and required optical DOF rows
+            mf = matfile(batch_path, 'Writable', false);
+            x_sz = size(mf, 'X');
+            if x_sz(1) ~= n_dof
+                error('fem:BatchDofMismatch', ...
+                    'Batch %d has %d DOFs, expected %d DOFs.', k, x_sz(1), n_dof);
+            end
+        
+            t_batch = mf.t;
+            t_batch = t_batch(:).';
+            n_k     = numel(t_batch);
+        
+            % Extract end RPM for linear disturbance frequency interpolation
+            rpm_curr = NaN;
+            if any(strcmp(who(mf), 'dist_state_end'))
+                ds_end = mf.dist_state_end;
+                if isstruct(ds_end) && isfield(ds_end, 'rpm')
+                    rpm_curr = ds_end.rpm;
+                end
+            elseif ~warned_no_dist
+                warning('fem:MissingDistStateEnd', ...
+                    'Batch file "%s" does not contain dist_state_end; bin_dist_hz will be NaN.', ...
+                    batch_path);
+                warned_no_dist = true;
+            end
+        
+            X_sub = zeros(n_sub_dofs, n_k);
+            for r = 1:numel(src_dofs)
+                X_sub(dst_dofs(r), :) = mf.X(src_dofs(r), :);
+            end
+        
+            % Delegate to canonical pointing-error calculation
+            [err_batch, comp_batch] = fem.calculate_optical_pointing_error( ...
+                sub_model, X_sub, optical_nodes);
+        
+            % Global exact statistics
+            sum_sq_total    = sum_sq_total + sum(err_batch .^ 2);
+            sum_sq_sm       = sum_sq_sm    + sum(comp_batch.sm .^ 2);
+            sum_sq_pm       = sum_sq_pm    + sum(comp_batch.pm .^ 2);
+            n_total_samples = n_total_samples + n_k;
+        
+            [batch_peak, peak_idx] = max(err_batch);
+            if batch_peak > global_max_err
+                global_max_err = batch_peak;
+                t_at_max_err   = t_batch(peak_idx);
+            end
+        
+            % Envelope-decimate into plot bins (preserves narrow spike violations)
+            b_idx = min(floor(t_batch(:) / bin_dt) + 1, n_bins);
+            [u_bins, ~, ic_b] = unique(b_idx);
+            b_max = accumarray(ic_b, err_batch(:), [], @max);
+            b_min = accumarray(ic_b, err_batch(:), [], @min);
+            bin_max_err(u_bins)  = max(bin_max_err(u_bins), b_max.');
+            bin_min_err(u_bins)  = min(bin_min_err(u_bins), b_min.');
+            bin_has_data(u_bins) = true;
+        
+            % Linearly interpolate input disturbance frequency (Hz) for bins in this batch
+            if k == 1
+                t_ramp_start = t_batch(1);
+            else
+                t_ramp_start = t_prev_end;
+            end
+            t_ramp_end = t_batch(end);
+        
+            if k < num_batches
+                dist_mask = isnan(bin_dist_hz) & (bin_t_full <= t_ramp_end);
+            else
+                dist_mask = isnan(bin_dist_hz);
+            end
+        
+            if any(dist_mask) && isfinite(rpm_prev) && isfinite(rpm_curr)
+                dt_ramp = t_ramp_end - t_ramp_start;
+                if dt_ramp > 0
+                    frac = max(0, min(1, (bin_t_full(dist_mask) - t_ramp_start) / dt_ramp));
+                else
+                    frac = ones(1, nnz(dist_mask));
+                end
+                rpm_bins = rpm_prev + frac .* (rpm_curr - rpm_prev);
+                bin_dist_hz(dist_mask) = rpm_bins / 60;
+            end
+        
+            rpm_prev   = rpm_curr;
+            t_prev_end = t_ramp_end;
+        
+            % Exact non-overlapping compliance windows (seam-safe across batches)
+            w_idx = min(floor(t_batch(:) / window_size) + 1, n_windows);
+            [u_wins, ~, ic_w] = unique(w_idx);
+            w_max = accumarray(ic_w, err_batch(:), [], @max);
+            win_max_err(u_wins)  = max(win_max_err(u_wins), w_max.');
+            win_has_data(u_wins) = true;
+        
+            clear mf X_sub t_batch err_batch comp_batch b_idx u_bins ic_b b_max b_min ...
+                  w_idx u_wins ic_w w_max dist_mask;
+        
+            if k == 1 || k == num_batches || mod(k, max(1, floor(num_batches / 20))) == 0
+                elapsed = toc(t_wall);
+                eta_sec = (elapsed / k) * (num_batches - k);
+                fprintf('[summarize_pointing_error] Batch %d/%d (%.1f%%) | ETA: %s\n', ...
+                    k, num_batches, 100 * k / num_batches, fem.format_eta(eta_sec));
+            end
+        end
+        
+        % --- 7. Finalize Summary Struct ---
+        win_start = (0:n_windows-1) * window_size;
+        win_end   = min((1:n_windows) * window_size, total_duration);
+        
+        bin_t       = bin_t_full(bin_has_data);
+        bin_max_err = bin_max_err(bin_has_data);
+        bin_min_err = bin_min_err(bin_has_data);
+        bin_dist_hz = bin_dist_hz(bin_has_data);
+        
+        win_start   = win_start(win_has_data);
+        win_end     = win_end(win_has_data);
+        win_max_err = win_max_err(win_has_data);
+        win_pass    = win_max_err <= threshold;
+        
+        pointing_summary = struct( ...
+            'run_dir',          run_dir, ...
+            'total_duration',   total_duration, ...
+            'fs',               fs, ...
+            'num_batches',      num_batches, ...
+            'n_samples',        n_total_samples, ...
+            'threshold',        threshold, ...
+            'window_size',      window_size, ...
+            'bin_dt',           bin_dt, ...
+            'bin_t',            bin_t, ...
+            'bin_max_err',      bin_max_err, ...
+            'bin_min_err',      bin_min_err, ...
+            'bin_dist_hz',      bin_dist_hz, ...
+            'win_start',        win_start, ...
+            'win_end',          win_end, ...
+            'win_max_err',      win_max_err, ...
+            'win_pass',         win_pass, ...
+            'compliance_pct',   100 * mean(win_pass), ...
+            'global_rms_err',   sqrt(sum_sq_total / n_total_samples), ...
+            'global_sm_rms',    sqrt(sum_sq_sm    / n_total_samples), ...
+            'global_pm_rms',    sqrt(sum_sq_pm    / n_total_samples), ...
+            'global_max_err',   global_max_err, ...
+            't_at_max_err',     t_at_max_err ...
+        );
+        
+        % --- 8. Persist Atomically to Batch Folder ---
+        tmp_summary_path = fullfile(run_dir, 'pointing_summary.tmp.mat');
+        save(tmp_summary_path, 'pointing_summary', '-v7.3');
+        movefile(tmp_summary_path, summary_path, 'f');
+        fprintf('[summarize_pointing_error] Saved pointing_summary to "%s".\n', summary_path);
+        
+        
+        end
+        %%% ===============================================================================
 
     end
     
@@ -1209,6 +1887,133 @@ classdef fem
                     'Invalid initial state length (%d). Expected %d (2*n_dof), %d (n_dof), %d (2*n_free), or %d (n_free).', ...
                     length(x0), 2*n_dof, n_dof, 2*n_f, n_f);
             end
+        end
+        %%% ===============================================================================
+
+        function verify_manifest(manifest_path, expected)
+        % VERIFY_MANIFEST Compares an existing run_manifest.mat against expected
+        % run parameters and model dimensions, aborting on any conflict.
+            try
+                actual = load(manifest_path);
+            catch ME
+                error('fem:ManifestMismatch', ...
+                    'Failed to read existing manifest "%s": %s', manifest_path, ME.message);
+            end
+    
+            num_fields = {'total_duration', 'fs', 'batch_duration', 'rpm_start', ...
+                          'num_batches', 'n_dofs', 'n_free_dofs'};
+            for i = 1:numel(num_fields)
+                fname = num_fields{i};
+                if ~isfield(actual, fname) || ~isnumeric(actual.(fname)) || ~isscalar(actual.(fname))
+                    error('fem:ManifestMismatch', ...
+                        'Manifest "%s" is missing or has invalid field ''%s''.', manifest_path, fname);
+                end
+                exp_val = expected.(fname);
+                act_val = double(actual.(fname));
+                if abs(act_val - exp_val) > 1e-12 * max(1, abs(exp_val))
+                    error('fem:ManifestMismatch', ...
+                        'Manifest mismatch for ''%s'': existing=%.12g, requested=%.12g.', ...
+                        fname, act_val, exp_val);
+                end
+            end
+    
+            if ~isfield(actual, 'propagator_name') || ...
+                    ~strcmp(char(actual.propagator_name), char(expected.propagator_name))
+                act_prop = '<missing>';
+                if isfield(actual, 'propagator_name')
+                    act_prop = char(actual.propagator_name);
+                end
+                error('fem:ManifestMismatch', ...
+                    'Manifest mismatch for ''propagator_name'': existing="%s", requested="%s".', ...
+                    act_prop, char(expected.propagator_name));
+            end
+        end
+    
+        %%% ===============================================================================
+    
+        function meta = validate_batch_file(batch_path, n_dofs, k)
+        % VALIDATE_BATCH_FILE Validates a persisted -v7.3 batch file via variable
+        % inspection and selective metadata loading (never loading X, V, or t).
+            required_vars = {'batch_idx', 't_start', 't_end', 't', 'X', 'V', ...
+                             'X_rms', 'sum_sq', 'n_samples', 'x_end', 'dist_state_end'};
+            try
+                file_vars = who('-file', batch_path);
+            catch ME
+                error('fem:CorruptBatchFile', ...
+                    'Batch file "%s" is unreadable or corrupt: %s', batch_path, ME.message);
+            end
+    
+            missing_vars = setdiff(required_vars, file_vars);
+            if ~isempty(missing_vars)
+                error('fem:CorruptBatchFile', ...
+                    'Batch file "%s" is missing required variables: %s.', ...
+                    batch_path, strjoin(missing_vars, ', '));
+            end
+    
+            try
+                meta = load(batch_path, 'batch_idx', 'x_end', 'dist_state_end', 'sum_sq', 'n_samples');
+            catch ME
+                error('fem:CorruptBatchFile', ...
+                    'Failed to load metadata from batch file "%s": %s', batch_path, ME.message);
+            end
+    
+            if ~isnumeric(meta.batch_idx) || ~isscalar(meta.batch_idx) || meta.batch_idx ~= k
+                error('fem:CorruptBatchFile', ...
+                    'Batch file "%s" has batch_idx mismatch (expected %d).', batch_path, k);
+            end
+            if ~isnumeric(meta.x_end) || numel(meta.x_end) ~= 2 * n_dofs || ~all(isfinite(meta.x_end(:)))
+                error('fem:CorruptBatchFile', ...
+                    'Batch file "%s" has invalid or non-finite x_end (expected length %d).', ...
+                    batch_path, 2 * n_dofs);
+            end
+            if ~isnumeric(meta.sum_sq) || numel(meta.sum_sq) ~= n_dofs || ...
+                    ~all(isfinite(meta.sum_sq(:))) || any(meta.sum_sq(:) < 0)
+                error('fem:CorruptBatchFile', ...
+                    'Batch file "%s" has invalid sum_sq (expected %d non-negative finite values).', ...
+                    batch_path, n_dofs);
+            end
+            if ~isnumeric(meta.n_samples) || ~isscalar(meta.n_samples) || ...
+                    ~isfinite(meta.n_samples) || meta.n_samples < 1 || ...
+                    meta.n_samples ~= floor(meta.n_samples)
+                error('fem:CorruptBatchFile', ...
+                    'Batch file "%s" has invalid n_samples.', batch_path);
+            end
+            fem.validate_dist_state(meta.dist_state_end, sprintf('batch file "%s"', batch_path));
+        end
+    
+        %%% ===============================================================================
+    
+        function validate_dist_state(dist_state, context_label)
+        % VALIDATE_DIST_STATE Enforces Section 2.6 schema (finite scalar phase & rpm).
+            if ~isstruct(dist_state) || ~isscalar(dist_state) || ...
+                    ~isfield(dist_state, 'phase') || ~isfield(dist_state, 'rpm')
+                error('fem:InvalidDistState', ...
+                    'Invalid dist_state in %s: must be a scalar struct with fields ''phase'' and ''rpm''.', ...
+                    context_label);
+            end
+            if ~isnumeric(dist_state.phase) || ~isscalar(dist_state.phase) || ~isfinite(dist_state.phase)
+                error('fem:InvalidDistState', ...
+                    'Invalid dist_state.phase in %s: must be a finite numeric scalar.', context_label);
+            end
+            if ~isnumeric(dist_state.rpm) || ~isscalar(dist_state.rpm) || ~isfinite(dist_state.rpm)
+                error('fem:InvalidDistState', ...
+                    'Invalid dist_state.rpm in %s: must be a finite numeric scalar.', context_label);
+            end
+        end
+    
+        %%% ===============================================================================
+    
+        function eta_str = format_eta(seconds_val)
+        % FORMAT_ETA Formats remaining wall-clock duration in seconds as HH:MM:SS.
+            if ~isnumeric(seconds_val) || ~isscalar(seconds_val) || ~isfinite(seconds_val)
+                eta_str = '--:--:--';
+                return;
+            end
+            secs = max(0, round(double(seconds_val)));
+            hrs = floor(secs / 3600);
+            mins = floor(mod(secs, 3600) / 60);
+            rem_secs = floor(mod(secs, 60));
+            eta_str = sprintf('%02d:%02d:%02d', hrs, mins, rem_secs);
         end
     end
 end
