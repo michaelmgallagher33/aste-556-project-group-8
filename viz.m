@@ -1039,6 +1039,17 @@ classdef viz
             win_end_all   = pointing_summary.win_end(:).' / scale_factor;
             win_max_all   = pointing_summary.win_max_err(:).';
 
+            has_dist_hz = isfield(pointing_summary, 'bin_dist_hz') && ...
+                ~isempty(pointing_summary.bin_dist_hz);
+            if has_dist_hz
+                dist_hz_all = pointing_summary.bin_dist_hz(:).';
+                if numel(dist_hz_all) ~= numel(t_all)
+                    error('viz:InvalidPointingSummary', ...
+                        'pointing_summary.bin_dist_hz length (%d) must match bin_t length (%d).', ...
+                        numel(dist_hz_all), numel(t_all));
+                end
+            end
+
             % --- 4. Apply Optional time_range Filter ---
             if nargin >= 3 && ~isempty(time_range)
                 if ~isnumeric(time_range) || numel(time_range) ~= 2 || ...
@@ -1060,6 +1071,9 @@ classdef viz
 
                 t_plot        = t_all(bin_mask);
                 err_plot      = err_all(bin_mask);
+                if has_dist_hz
+                    dist_hz_plot = dist_hz_all(bin_mask);
+                end
                 window_starts = max(win_start_all(win_mask), t_start);
                 window_ends   = min(win_end_all(win_mask), t_end);
                 win_max_err   = win_max_all(win_mask);
@@ -1067,6 +1081,9 @@ classdef viz
             else
                 t_plot        = t_all;
                 err_plot      = err_all;
+                if has_dist_hz
+                    dist_hz_plot = dist_hz_all;
+                end
                 window_starts = win_start_all;
                 window_ends   = win_end_all;
                 win_max_err   = win_max_all;
@@ -1095,18 +1112,49 @@ classdef viz
             % --- 6. Plotting ---
             figure('Name', fig_name, 'Position', [150, 150, 1000, 700]);
 
-            % Top Plot: Error over time
-            subplot(2, 1, 1);
-            hold on; grid on;
-            plot(t_plot, err_plot, 'b', 'LineWidth', 1.5, 'DisplayName', trace_label);
-            yline(threshold, 'r--', 'LineWidth', 2, ...
+            % Top Plot: Error over time (with optional Disturbance Frequency on right axis)
+            ax1 = subplot(2, 1, 1);
+            if has_dist_hz
+                yyaxis(ax1, 'left');
+            end
+            hold(ax1, 'on');
+            grid(ax1, 'on');
+            plot(ax1, t_plot, err_plot, 'b', 'LineWidth', 1.5, 'DisplayName', trace_label);
+            yline(ax1, threshold, 'r--', 'LineWidth', 2, ...
                 'DisplayName', sprintf('Requirement (%.2e arcsec)', threshold));
-            xlim(x_lim);
-            title('Overall System Pointing Error Over Time');
-            xlabel(x_label);
-            ylabel('Absolute Error (arcsec)');
-            legend('Location', 'best');
-            hold off;
+            ylabel(ax1, 'Absolute Error (arcsec)');
+
+            if has_dist_hz
+                ax1.YColor = [0, 0, 1];
+
+                yyaxis(ax1, 'right');
+                dist_color = [0.8500, 0.3250, 0.0980];
+                plot(ax1, t_plot, dist_hz_plot, '-', 'Color', dist_color, ...
+                    'LineWidth', 1.5, 'DisplayName', 'Disturbance Frequency (Hz)');
+                ylabel(ax1, 'Disturbance Frequency (Hz)');
+                ax1.YColor = dist_color;
+
+                % Scale right y-axis cleanly to fit the full vertical space
+                valid_hz = dist_hz_plot(isfinite(dist_hz_plot));
+                if ~isempty(valid_hz)
+                    f_min = min(valid_hz);
+                    f_max = max(valid_hz);
+                    if f_max > f_min
+                        f_pad = 0.05 * (f_max - f_min);
+                    else
+                        f_pad = max(0.1 * abs(f_min), 1);
+                    end
+                    ylim(ax1, [max(0, f_min - f_pad), f_max + f_pad]);
+                end
+
+                yyaxis(ax1, 'left');
+            end
+
+            xlim(ax1, x_lim);
+            title(ax1, 'Overall System Pointing Error Over Time');
+            xlabel(ax1, x_label);
+            legend(ax1, 'Location', 'best');
+            hold(ax1, 'off');
 
             % Bottom Plot: Window Compliance
             subplot(2, 1, 2);
