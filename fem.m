@@ -1783,7 +1783,7 @@ classdef fem
                     frac = ones(1, nnz(dist_mask));
                 end
                 rpm_bins = rpm_prev + frac .* (rpm_curr - rpm_prev);
-                bin_dist_hz(dist_mask) = rpm_bins / 60;
+                bin_dist_hz(dist_mask) = abs(rpm_bins / 60);
             end
         
             rpm_prev   = rpm_curr;
@@ -2109,6 +2109,96 @@ classdef fem
                     case "theta"
                         dof_indices(i) = node_global_dofs(3);
                 end
+            end
+        end
+
+        %% ===============================================================================
+
+        function [run_dir, run_name_str] = resolve_run_dir(run_or_summary)
+            % RESOLVE_RUN_DIR Resolves a batch folder name, path, or run_summary struct
+            % to a canonical absolute directory path. Searches relative to the calling
+            % script/Live Script first, then fem.m, then pwd, then as a direct path.
+
+            if isstruct(run_or_summary) && isfield(run_or_summary, 'run_dir')
+                run_name_str = strtrim(string(run_or_summary.run_dir));
+            elseif ischar(run_or_summary) || (isstring(run_or_summary) && isscalar(run_or_summary))
+                run_name_str = strtrim(string(run_or_summary));
+            else
+                error('fem:InvalidRunInput', ...
+                    'run_or_summary must be a batch folder name/path or a run_summary struct.');
+            end
+
+            if strlength(run_name_str) == 0
+                error('fem:InvalidRunInput', 'Batch run folder name cannot be empty.');
+            end
+
+            % 1. Resolve calling script's folder (supports .m scripts AND .mlx Live Scripts)
+            caller_dir = '';
+            tmp_root   = strip(tempdir, 'right', filesep);
+            fem_file   = mfilename('fullpath');
+            fem_dir    = fileparts(fem_file);
+            viz_file   = which('viz');
+
+            % Walk up the call stack past fem.m and viz.m to find the external caller
+            st = dbstack('-completenames');
+            for k = 2:numel(st)
+                f = st(k).file;
+                if isempty(f)
+                    continue;
+                end
+                if strcmpi(f, [fem_file '.m']) || strcmpi(f, fem_file) || ...
+                        (~isempty(viz_file) && strcmpi(f, viz_file))
+                    continue;
+                end
+                candidate_dir = fileparts(f);
+                if ~startsWith(candidate_dir, tmp_root, 'IgnoreCase', true)
+                    caller_dir = candidate_dir;
+                    break;
+                end
+            end
+
+            % For Live Scripts (.mlx) or Run Section / F9, query the active Editor file
+            if isempty(caller_dir)
+                try
+                    if matlab.desktop.editor.isEditorAvailable
+                        active_file = matlab.desktop.editor.getActiveFilename;
+                        if ~isempty(active_file) && isfile(active_file)
+                            caller_dir = fileparts(active_file);
+                        end
+                    end
+                catch
+                end
+            end
+
+            % 2. Build ordered candidate paths
+            candidates = {};
+            if ~isempty(caller_dir)
+                candidates{end+1} = fullfile(caller_dir, char(run_name_str));
+            end
+            if isempty(caller_dir) || ~strcmpi(caller_dir, fem_dir)
+                candidates{end+1} = fullfile(fem_dir, char(run_name_str));
+            end
+            candidates{end+1} = fullfile(pwd, char(run_name_str));
+            candidates{end+1} = char(run_name_str);
+
+            % 3. Select the first existing folder and canonicalize to an absolute path
+            run_dir = '';
+            for idx = 1:numel(candidates)
+                if isfolder(candidates{idx})
+                    [ok, attr] = fileattrib(candidates{idx});
+                    if ok
+                        run_dir = attr.Name;
+                    else
+                        run_dir = candidates{idx};
+                    end
+                    break;
+                end
+            end
+
+            if isempty(run_dir)
+                error('fem:BatchDirNotFound', ...
+                    'Batch run folder "%s" was not found relative to caller ("%s"), fem.m ("%s"), or pwd ("%s").', ...
+                    run_name_str, caller_dir, fem_dir, pwd);
             end
         end
 
