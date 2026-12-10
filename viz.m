@@ -435,25 +435,12 @@ classdef viz
             % =================================================================
             % BATCHED SIMULATION STREAMING MODE
             % =================================================================
-            if isstruct(batch_ref)
-                run_name_str = string(batch_ref.run_dir);
-                if isempty(X_rms_override) && isfield(batch_ref, 'global_X_rms') && ~isempty(batch_ref.global_X_rms)
-                    X_rms_override = batch_ref.global_X_rms;
-                end
-            else
-                run_name_str = strtrim(string(batch_ref));
+            if isstruct(batch_ref) && isempty(X_rms_override) && ...
+                    isfield(batch_ref, 'global_X_rms') && ~isempty(batch_ref.global_X_rms)
+                X_rms_override = batch_ref.global_X_rms;
             end
-    
-            % Resolve batch directory in current folder (or direct path)
-            if exist(char(run_name_str), 'dir') == 7
-                run_dir = char(run_name_str);
-            elseif exist(fullfile(pwd, char(run_name_str)), 'dir') == 7
-                run_dir = fullfile(pwd, char(run_name_str));
-            else
-                error('viz:BatchDirNotFound', ...
-                    'Batch run folder "%s" was not found in the current directory (%s).', ...
-                    run_name_str, pwd);
-            end
+
+            [run_dir, run_name_str] = fem.resolve_run_dir(batch_ref);
     
             % Discover batch_XXXX.mat files via run_manifest.mat (or directory scan fallback)
             manifest_path = fullfile(run_dir, 'run_manifest.mat');
@@ -1194,9 +1181,194 @@ classdef viz
             hold off;
         end
 
-    end
+        %% =============================================================================== 
+            function rms_vs_freq(model, in_nodes, out_nodes, f_dist)
+                % RMS_VS_FREQ Plot RMS displacement vs. disturbance frequency for
+                % selected output nodes driven by selected input disturbance nodes.
+                %
+                % Usage:
+                %   viz.rms_vs_freq(model, in_nodes, out_nodes, f_dist)
+                %
+                % Inputs:
+                %   model     - FEM model structure/object accepted by fem.build_state_space
+                %   in_nodes  - Nx2 cell array: {node_name, dofs; ...}
+                %   out_nodes - Mx2 cell array: {node_name, dofs; ...}
+                %   f_dist    - 1xK vector of disturbance frequencies [Hz]
     
+                arguments
+                    model
+                    in_nodes  (:, 2) cell
+                    out_nodes (:, 2) cell
+                    f_dist    (1, :) double {mustBePositive}
+                end
+    
+                % 1. Normalize node/DOF definitions (handles ['x','y'], ["x","y"], "theta", etc.)
+                in_spec  = viz.parse_node_table(in_nodes);
+                out_spec = viz.parse_node_table(out_nodes);
+    
+                % 2. Build combined state-space model from single-node fem.build_state_space calls
+                [~, out_groups] = viz.flatten_node_spec(out_spec);
+
+                first_in  = struct('node_id', in_spec(1).name,  'dof', in_spec(1).dofs);
+                first_out = struct('node_id', out_spec(1).name, 'dof', out_spec(1).dofs);
+                base_sys  = fem.build_state_space(model, first_in, first_out);
+
+                B_cells = cell(1, numel(in_spec));
+                B_cells{1} = base_sys.B;
+                for i = 2:numel(in_spec)
+                    in_i = struct('node_id', in_spec(i).name, 'dof', in_spec(i).dofs);
+                    tmp  = fem.build_state_space(model, in_i, first_out);
+                    B_cells{i} = tmp.B;
+                end
+
+                C_cells = cell(numel(out_spec), 1);
+                C_cells{1} = base_sys.C;
+                for j = 2:numel(out_spec)
+                    out_j = struct('node_id', out_spec(j).name, 'dof', out_spec(j).dofs);
+                    tmp   = fem.build_state_space(model, first_in, out_j);
+                    C_cells{j} = tmp.C;
+                end
+
+                B_all = horzcat(B_cells{:});
+                C_all = vertcat(C_cells{:});
+                sys = struct( ...
+                    'A', base_sys.A, ...
+                    'B', B_all, ...
+                    'C', C_all, ...
+                    'D', zeros(size(C_all, 1), size(B_all, 2)) ...
+                    );
+    
+                % 3. Compute frequency response and node-level RMS across f_dist
+                H = viz.eval_frf(sys, f_dist);
+                rms_matrix = viz.compute_node_rms(H, out_groups, numel(f_dist));
+    
+                % 4. Order curves so largest is plotted first (back) and smallest last (front)
+                peak_rms = max(rms_matrix, [], 2);
+                [~, plot_order] = sort(peak_rms, 'descend');
+    
+                % 5. Plot RMS vs. frequency
+                fig = figure('Name', 'RMS Response vs. Disturbance Frequency', 'Color', 'w');
+                ax = axes(fig);
+                hold(ax, 'on');
+    
+                labels = viz.build_legend_labels(out_spec);
+                for k = 1:numel(plot_order)
+                    idx = plot_order(k);
+                    plot(ax, f_dist, rms_matrix(idx, :), ...
+                        'LineWidth', 1.5, ...
+                        'DisplayName', labels(idx));
+                end
+    
+                ax.YScale = 'log';
+                grid(ax, 'on');
+                xlabel(ax, 'Disturbance Frequency (Hz)');
+                ylabel(ax, 'x_{rms}');
+                title(ax, 'Node RMS Response vs. Disturbance Frequency');
+                legend(ax, 'Location', 'best', 'Interpreter', 'none');
+                hold(ax, 'off');
+         end
+   end
+        %% =============================================================================== 
+        methods (Static, Access = private)
+            function spec = parse_node_table(node_cell)
+                % Normalize Nx2 cell array {node_name, dofs} into a struct array.
+                n = size(node_cell, 1);
+                spec = repmat(struct('name', "", 'dofs', strings(1, 0)), n, 1);
+                for i = 1:n
+                    spec(i).name = string(node_cell{i, 1});
+                    spec(i).dofs = viz.parse_dofs(node_cell{i, 2});
+                end
+            end
+
+            function dofs = parse_dofs(dof_raw)
+                % Handle string arrays (["x","y"]), scalars ("theta"), cell arrays,
+                % and concatenated char vectors like ['x','y'] -> 'xy'.
+                multi_char_dofs = ["theta", "phi", "psi", "rx", "ry", "rz", "tx", "ty", "tz"];
+
+                if isstring(dof_raw)
+                    dofs = reshape(strtrim(dof_raw), 1, []);
+                elseif iscell(dof_raw)
+                    dofs = reshape(strtrim(string(dof_raw)), 1, []);
+                elseif ischar(dof_raw)
+                    s = lower(strtrim(string(dof_raw)));
+                    if any(s == multi_char_dofs) || strlength(s) == 1
+                        dofs = string(strtrim(dof_raw));
+                    else
+                        % Split concatenated single-character DOFs (e.g., ['x','y'] -> 'xy')
+                        dofs = string(num2cell(char(strtrim(dof_raw))));
+                    end
+                else
+                    error('viz:InvalidDOF', 'Unsupported DOF specification type: %s', class(dof_raw));
+                end
+            end
+
+            function [flat_list, groups] = flatten_node_spec(spec)
+                % Expand struct array into a flat Mx2 cell array {node_name, single_dof}
+                % and record which channel indices belong to each node entry.
+                n_nodes = numel(spec);
+                groups = cell(n_nodes, 1);
+                flat_list = cell(0, 2);
+                cursor = 1;
+
+                for i = 1:n_nodes
+                    dofs = spec(i).dofs;
+                    count = numel(dofs);
+                    for j = 1:count
+                        flat_list(end + 1, :) = {spec(i).name, dofs(j)}; %#ok<AGROW>
+                    end
+                    groups{i} = cursor:(cursor + count - 1);
+                    cursor = cursor + count;
+                end
+            end
+
+            function H = eval_frf(sys, f_dist)
+                % Evaluate frequency response matrix H(j*w) of size [n_out, n_in, n_freq].
+                omega = 2 * pi * f_dist;
+
+                if isa(sys, 'DynamicSystem')
+                    H = freqresp(sys, omega);
+                elseif isstruct(sys) && all(isfield(sys, {'A', 'B', 'C', 'D'}))
+                    n_out  = size(sys.C, 1);
+                    n_in   = size(sys.B, 2);
+                    n_freq = numel(omega);
+                    I_mat  = eye(size(sys.A));
+                    H = zeros(n_out, n_in, n_freq);
+                    for k = 1:n_freq
+                        H(:, :, k) = sys.C * ((1i * omega(k) * I_mat - sys.A) \ sys.B) + sys.D;
+                    end
+                else
+                    error('viz:InvalidStateSpace', ...
+                        'fem.build_state_space must return a DynamicSystem (ss) or struct with fields A, B, C, D.');
+                end
+            end
+
+            function rms_matrix = compute_node_rms(H, out_groups, n_freq)
+                % Combine response across all input disturbance channels and all selected
+                % DOFs per output node via root-sum-square (RSS).
+                n_out_nodes = numel(out_groups);
+                rms_matrix = zeros(n_out_nodes, n_freq);
+
+                for i = 1:n_out_nodes
+                    idx = out_groups{i};
+                    H_node = H(idx, :, :);
+                    % RSS over output DOFs (dim 1) and input disturbances (dim 2)
+                    rms_sq = sum(sum(abs(H_node).^2, 1), 2);
+                    rms_matrix(i, :) = reshape(sqrt(rms_sq), 1, n_freq);
+                end
+            end
+
+            function labels = build_legend_labels(out_spec)
+                % Format legend strings as "Node Name (x, y)".
+                n = numel(out_spec);
+                labels = strings(n, 1);
+                for i = 1:n
+                    labels(i) = sprintf('%s (%s)', out_spec(i).name, strjoin(out_spec(i).dofs, ', '));
+                end
+            end
+        end
 end
+
+   
 
 % === Local Functions ===
 % ===============================================================================

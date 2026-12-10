@@ -947,8 +947,8 @@ classdef fem
             map_ids = strtrim(string({model.mapping.node_id}));
 
             % --- Parse single disturbance node (1 to 3 DOFs) ---
-            [in_node_id, in_dof_names] = parse_node_spec(disturbance_input, 'disturbance_input');
-            [in_dof_indices, in_dof_names] = resolve_node_dofs(model.mapping, map_ids, in_node_id, in_dof_names, 'Disturbance input');
+            [in_node_id, in_dof_names] = fem.parse_node_spec(disturbance_input, 'disturbance_input');
+            [in_dof_indices, in_dof_names] = fem.resolve_node_dofs(model.mapping, map_ids, in_node_id, in_dof_names, 'Disturbance input');
 
             % Input matrix B (2*n_free x n_in)
             num_inputs = length(in_dof_indices);
@@ -960,8 +960,8 @@ classdef fem
                 M_f \ F_mat(free_dofs, :)];
 
             % --- Parse single output node (1 to 3 DOFs) ---
-            [out_node_id, out_dof_names] = parse_node_spec(output_node, 'output_node');
-            [out_dof_indices, out_dof_names] = resolve_node_dofs(model.mapping, map_ids, out_node_id, out_dof_names, 'Output');
+            [out_node_id, out_dof_names] = fem.parse_node_spec(output_node, 'output_node');
+            [out_dof_indices, out_dof_names] = fem.resolve_node_dofs(model.mapping, map_ids, out_node_id, out_dof_names, 'Output');
 
             % Output matrix C (n_out x 2*n_free) and feedthrough matrix D (n_out x n_in)
             num_outputs = length(out_dof_indices);
@@ -1354,6 +1354,7 @@ classdef fem
                 t_sim = sample_idx / double(fs);
     
                 % Invoke disturbance configuration wrapper
+                t0 = tic; % disturbance_config_fn
                 if cb_nargin == 2
                     if cb_nargout == 3
                         [options, ~, dist_state_end] = disturbance_config_fn(t_sim, dist_state_curr);
@@ -1382,6 +1383,9 @@ classdef fem
                         length(options.t), length(t_sim), k);
                 end
                 fem.validate_dist_state(dist_state_end, sprintf('disturbance_config_fn output at batch %d', k));
+
+                t_dist = toc(t0);
+                t0 = tic; % propagator
     
                 % Propagate structural response from x_curr
                 [~, X_sim, V_sim, x_end] = propagator(model, options, x_curr);
@@ -1396,6 +1400,10 @@ classdef fem
                     error('fem:InvalidPropagatorOutput', ...
                         'Propagator returned an invalid or non-finite x_end at batch %d.', k);
                 end
+
+                t_prop = toc(t0);
+
+                t0 = tic; % dedup + sum_sq
     
                 % Deduplicate overlapping seam sample for k > 1
                 if k > 1
@@ -1419,6 +1427,10 @@ classdef fem
                 dist_state_end = struct( ...
                     'phase', double(dist_state_end.phase), ...
                     'rpm',   double(dist_state_end.rpm));
+
+                t_post = toc(t0);
+
+                t0 = tic; % save + movefile
     
                 % Atomic -v7.3 persistence (write temp file, then move into place)
                 batch_filename = sprintf(batch_fmt, k);
@@ -1428,9 +1440,9 @@ classdef fem
                 save(tmp_batch_path, ...
                     'batch_idx', 't_start', 't_end', 't', 'X', 'V', ...
                     'X_rms', 'sum_sq', 'n_samples', 'x_end', 'dist_state_end', ...
-                    '-v7.3');
+                    '-v7.3', '-nocompression');
                 movefile(tmp_batch_path, batch_path, 'f');
-    
+
                 % Update running global accumulators and next-batch handoff states
                 global_sum_sq = global_sum_sq + sum_sq;
                 global_n_samples = global_n_samples + n_samples;
@@ -1447,6 +1459,10 @@ classdef fem
                 eta_str = fem.format_eta((elapsed_exec / batches_executed) * batches_remaining);
                 fprintf('[Batch %d/%d] t=[%.2f, %.2f]s | RPM=%.2f | Saved %s | ETA: %s\n', ...
                     k, num_batches, t_start, t_end, dist_state_curr.rpm, batch_filename, eta_str);
+                t_io = toc(t0);
+
+                fprintf('[Batch %d/%d] dist=%.1fs | prop=%.1fs | post=%.1fs | io=%.1fs | ETA: %s\n', ...
+                    k, num_batches, t_dist, t_prop, t_post, t_io, eta_str);
             end
     
             % 7. Assemble lightweight run summary
@@ -1478,63 +1494,10 @@ classdef fem
         if nargin < 4 || isempty(threshold),   threshold   = 1.88e-3; end
         if nargin < 5 || isempty(window_size), window_size = 30;      end
         if nargin < 6 || isempty(bin_dt),      bin_dt      = 1.0;     end
-        
+
         n_dof = length(model.mapping) * 3;
-        
-        if isstruct(run_or_summary) && isfield(run_or_summary, 'run_dir')
-            run_name_str = string(run_or_summary.run_dir);
-        elseif ischar(run_or_summary) || (isstring(run_or_summary) && isscalar(run_or_summary))
-            run_name_str = strtrim(string(run_or_summary));
-        else
-            error('fem:InvalidRunInput', ...
-                'run_or_summary must be a batch folder name/path or a run_summary struct.');
-        end
-        
-        % Resolve batch directory in current folder (or direct path)
-        if strlength(run_name_str) == 0
-            error('fem:InvalidRunInput', 'Batch run folder name cannot be empty.');
-        end
 
-        % Build ordered candidate paths:
-        % 1. Relative to the calling script's folder (if called from a script/function)
-        % 2. Relative to fem.m's folder
-        % 3. Relative to current working directory (pwd)
-        % 4. Direct / already-absolute path
-        candidates = {};
-
-        st = dbstack('-completenames');
-        if numel(st) >= 2 && ~isempty(st(2).file)
-            caller_dir = fileparts(st(2).file);
-            candidates{end+1} = fullfile(caller_dir, char(run_name_str));
-        end
-
-        fem_dir = fileparts(mfilename('fullpath'));
-        if isempty(candidates) || ~strcmp(fileparts(candidates{1}), fem_dir)
-            candidates{end+1} = fullfile(fem_dir, char(run_name_str));
-        end
-
-        candidates{end+1} = fullfile(pwd, char(run_name_str));
-        candidates{end+1} = char(run_name_str);
-
-        % Select the first existing folder and canonicalize to an absolute path
-        run_dir = '';
-        for idx = 1:numel(candidates)
-            if isfolder(candidates{idx})
-                [ok, attr] = fileattrib(candidates{idx});
-                if ok
-                    run_dir = attr.Name;
-                else
-                    run_dir = candidates{idx};
-                end
-                break;
-            end
-        end
-
-        if isempty(run_dir)
-            error('fem:BatchDirNotFound', ...
-                'Batch run folder "%s" was not found relative to "%s" or the current directory (%s).', ...
-                run_name_str, fem_dir, pwd);
-        end
+        [run_dir, run_name_str] = fem.resolve_run_dir(run_or_summary);
         
         % --- 2. Check for Cached pointing_summary.mat ---
         summary_path = fullfile(run_dir, 'pointing_summary.mat');
@@ -2028,9 +1991,25 @@ classdef fem
         %% ===============================================================================
 
         function [node_id, dof_names] = parse_node_spec(spec, arg_name)
-            % Normalizes a string/char node ID, a struct with .node_id/.dof,
-            % or an options struct with .forces into a single node_id and 1xM DOF string array.
-            if ischar(spec) || isstring(spec)
+            % Normalizes a string/char node ID, a 1-element cellstr, a struct (or
+            % cell array of structs) with .node_id/.dof, or an options struct with
+            % .forces into a single node_id and 1xM DOF string array.
+
+            entries = {};
+
+            if iscell(spec)
+                if isempty(spec)
+                    error('%s cannot be empty.', arg_name);
+                elseif isscalar(spec) && (ischar(spec{1}) || isstring(spec{1}))
+                    spec = spec{1};
+                elseif all(cellfun(@isstruct, spec))
+                    entries = spec;
+                else
+                    error('%s cell array must contain a single node ID or struct(s) with .node_id.', arg_name);
+                end
+            end
+
+            if isempty(entries) && (ischar(spec) || isstring(spec))
                 spec_str = strtrim(string(spec));
                 if numel(spec_str) ~= 1 || strlength(spec_str) == 0
                     error('%s must specify a single non-empty node ID.', arg_name);
@@ -2040,43 +2019,52 @@ classdef fem
                 return;
             end
 
-            if isstruct(spec)
+            if isempty(entries) && isstruct(spec)
                 if isfield(spec, 'forces')
                     spec = spec.forces;
                 end
-
-                if isempty(spec) || ~isfield(spec, 'node_id')
-                    error('%s struct must contain a .node_id field.', arg_name);
+                if isempty(spec)
+                    error('%s cannot be empty.', arg_name);
                 end
-
-                % Allow multiple force entries only if they all reference the same single node
-                all_ids = strtrim(string({spec.node_id}));
-                unique_ids = unique(all_ids);
-                if numel(unique_ids) ~= 1 || strlength(unique_ids) == 0
-                    error('%s must reference a single node_id.', arg_name);
-                end
-                node_id = unique_ids(1);
-
-                if isfield(spec, 'dof')
-                    dof_list = strings(1, 0);
-                    for i = 1:numel(spec)
-                        entry_dof = spec(i).dof;
-                        if ~isempty(entry_dof)
-                            dof_list = [dof_list, reshape(lower(strtrim(string(entry_dof))), 1, [])]; %#ok<AGROW>
-                        end
-                    end
-                    if isempty(dof_list)
-                        dof_names = ["x", "y", "theta"];
-                    else
-                        dof_names = dof_list;
-                    end
+                if iscell(spec)
+                    entries = spec;
                 else
-                    dof_names = ["x", "y", "theta"];
+                    entries = num2cell(spec);
                 end
-                return;
             end
 
-            error('%s must be a node ID string/char or a struct with .node_id.', arg_name);
+            if isempty(entries)
+                error('%s must be a node ID string/char, struct, or cell array of structs (got %s).', ...
+                    arg_name, class(spec));
+            end
+
+            % Extract and validate single node_id and DOF list across struct entries
+            all_ids = strings(1, numel(entries));
+            dof_list = strings(1, 0);
+
+            for i = 1:numel(entries)
+                entry = entries{i};
+                if ~isstruct(entry) || ~isfield(entry, 'node_id')
+                    error('%s entry %d must be a struct containing a .node_id field.', arg_name, i);
+                end
+                all_ids(i) = strtrim(string(entry.node_id));
+
+                if isfield(entry, 'dof') && ~isempty(entry.dof)
+                    dof_list = [dof_list, reshape(lower(strtrim(string(entry.dof))), 1, [])]; %#ok<AGROW>
+                end
+            end
+
+            unique_ids = unique(all_ids);
+            if numel(unique_ids) ~= 1 || strlength(unique_ids) == 0
+                error('%s must reference a single node_id.', arg_name);
+            end
+            node_id = unique_ids(1);
+
+            if isempty(dof_list)
+                dof_names = ["x", "y", "theta"];
+            else
+                dof_names = dof_list;
+            end
         end
 
         %% ===============================================================================

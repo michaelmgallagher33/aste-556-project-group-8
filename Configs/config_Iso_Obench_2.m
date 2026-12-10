@@ -68,11 +68,38 @@ function struct_out = config_Iso_Obench_2()
     rho_Obench = A_Obench_face * rho_vol_HMCF + ...
                  A_Obench_core * rho_vol_core;                 % [kg/m] linear mass density
 
-    % --- 2. Primary Mirror Posts (SMCF Hollow Tube) ---
-    E_PM      = E_SMCF;               % [Pa]
-    D_PM_post = 0.3;                  % [m] outer diameter
-    t_post    = 5e-3;                 % [m] wall thickness
-    d_PM_post = D_PM_post - 2*t_post; % [m] inner diameter
+    % --- 2. Primary Mirror Posts (SMCF Hollow Tube), sized by target frequency ---
+    f_target_PM = 55.0;              % [Hz] target clamped PM post bending mode
+    E_PM        = E_SMCF;            % [Pa]
+    L_PM        = 1.5;               % [m] post height (y: 4.5 -> 6.0 m)
+    r_t_PM      = 0.06;              % wall-to-outer-radius ratio (t / R)
+
+    % Hollow circular tube shape factors: A = c_A*R^2, I = c_I*R^4
+    c_I_PM = (pi/4) * (1 - (1 - r_t_PM)^4);
+    c_A_PM =  pi    * (1 - (1 - r_t_PM)^2);
+
+    % 2-pass sizing: exact 2-DOF cantilever (tip mass + tip inertia) + self-mass
+    m_eff_PM = m_SecMir_node;
+    for pass = 1:2
+        a11        = m_eff_PM * L_PM^3 / 3;
+        a22        = I_SecMir_node * L_PM;
+        T_PM       = a11 + a22;
+        det_PM     = (m_eff_PM * I_SecMir_node * L_PM^4) / 12;
+        lambda_max = 0.5 * (T_PM + sqrt(T_PM^2 - 4*det_PM));
+
+        EI_req_PM  = lambda_max * (2*pi*f_target_PM)^2;  % [N*m^2]
+        I_PM       = EI_req_PM / E_PM;                   % [m^4]
+        R_PM       = (I_PM / c_I_PM)^(1/4);              % [m] outer radius
+        A_PM       = c_A_PM * R_PM^2;                    % [m^2]
+        rho_PM     = A_PM * rho_vol_SMCF;                % [kg/m]
+
+        % Add cantilever self-mass effective tip contribution
+        m_eff_PM   = m_SecMir_node + (33/140) * rho_PM * L_PM;
+    end
+
+    D_PM_post = 2 * R_PM;            % [m] outer diameter
+    t_post    = R_PM * r_t_PM;       % [m] wall thickness
+    d_PM_post = D_PM_post - 2*t_post;% [m] inner diameter
 
     A_PM   = pi * (D_PM_post^2 - d_PM_post^2) / 4;  % [m^2]
     I_PM   = pi * (D_PM_post^4 - d_PM_post^4) / 64; % [m^4]
@@ -180,13 +207,13 @@ function struct_out = config_Iso_Obench_2()
 
     struct_out.nodes(14) = struct(...
         'id', "Iso Beam Middle Left", ...
-        'x', -0.75, 'y', 3.75, ...
+        'x', -2.25, 'y', 3.75, ...
         'mass', 0, 'inertia', 0, ...
         'constraints', [0, 0, 0], 'k_rot', 0);
 
     struct_out.nodes(15) = struct(...
         'id', "Iso Beam Middle Right", ...
-        'x', 0.75, 'y', 3.75, ...
+        'x', 2.25, 'y', 3.75, ...
         'mass', 0, 'inertia', 0, ...
         'constraints', [0, 0, 0], 'k_rot', 0);
 
@@ -273,8 +300,8 @@ function struct_out = config_Iso_Obench_2()
     % Leg geometry. Legs are symmetric, so compute once from the left leg.
     % One full leg = bus corner -> far bench node (2 elements in series), so
     % use the TOTAL length: EA/L_Iso is the spring constant of the whole leg.
-    n_bot  = struct_out.nodes(13);  % "Iso Beam Bottom Left"        (-3, 3)
-    n_top  = struct_out.nodes(5);   % "Obench PM base Middle Right" (+1.5, 4.5), X layout
+    n_bot  = struct_out.nodes(14);  % "Iso Beam Bottom Left"        (-3, 3)
+    n_top  = struct_out.nodes(3);   % "Obench PM base Middle Right" (+1.5, 4.5), X layout
     L_Iso  = hypot(n_top.x - n_bot.x, n_top.y - n_bot.y);            % [m]   = 4.743
     th_Iso = atan2(abs(n_top.y - n_bot.y), abs(n_top.x - n_bot.x));  % [rad] = 18.4 deg
 
@@ -326,7 +353,7 @@ function struct_out = config_Iso_Obench_2()
 
     struct_out.elements{13} = struct(...
         'id', "Iso Top Left", 'type', "beam", ...
-        'nodes', ["Iso Beam Middle Left", "Obench PM base Middle Right"], ...
+        'nodes', ["Iso Beam Middle Left", "Obench PM base Middle left"], ...
         'E', E_Iso, 'I', I_Iso, 'A', A_Iso, 'rho', rho_Iso, 'k_spring', [0, 0, 0]);
 
     struct_out.elements{14} = struct(...
@@ -336,7 +363,7 @@ function struct_out = config_Iso_Obench_2()
 
     struct_out.elements{15} = struct(...
         'id', "Iso Top Right", 'type', "beam", ...
-        'nodes', ["Iso Beam Middle Right", "Obench PM base Middle left"], ...
+        'nodes', ["Iso Beam Middle Right", "Obench PM base Middle Right"], ...
         'E', E_Iso, 'I', I_Iso, 'A', A_Iso, 'rho', rho_Iso, 'k_spring', [0, 0, 0]);
 end
 
