@@ -1341,128 +1341,130 @@ classdef fem
             batches_executed = 0;
             start_batch = batches_skipped + 1;
             exec_tic = tic;
-    
-            for k = start_batch:num_batches
-                % Drift-free integer sample indices; k > 1 overlaps previous final sample for seam continuity
-                if k == 1
-                    idx_start = 0;
-                else
-                    idx_start = (k - 1) * N_batch;
-                end
-                idx_end = min(k * N_batch, N_total);
-                sample_idx = idx_start:idx_end;
-                t_sim = sample_idx / double(fs);
-    
-                % Invoke disturbance configuration wrapper
-                t0 = tic; % disturbance_config_fn
-                if cb_nargin == 2
-                    if cb_nargout == 3
-                        [options, ~, dist_state_end] = disturbance_config_fn(t_sim, dist_state_curr);
+            save_future = parallel.FevalFuture.empty;
+            
+            try
+                for k = start_batch:num_batches
+                    % Drift-free integer sample indices; k > 1 overlaps previous final sample for seam continuity
+                    if k == 1
+                        idx_start = 0;
                     else
-                        [dist_out, dist_state_end] = disturbance_config_fn(t_sim, dist_state_curr);
-                        if isstruct(dist_out) && isfield(dist_out, 't') && isfield(dist_out, 'forces')
-                            options = dist_out;
-                        else
-                            options = struct('t', t_sim, 'forces', dist_out);
-                        end
+                        idx_start = (k - 1) * N_batch;
                     end
-                else
-                    % Standard SRP-driven RWA config contract:
-                    % [struct_out, srp_info, end_state] = fn(sim_time, fs, rpm_start, init_state)
-                    [options, ~, dist_state_end] = disturbance_config_fn( ...
-                        t_sim, double(fs), dist_state_curr.rpm, dist_state_curr);
+                    idx_end = min(k * N_batch, N_total);
+                    sample_idx = idx_start:idx_end;
+                    t_sim = sample_idx / double(fs);
+            
+                    % Invoke disturbance configuration wrapper
+                    if cb_nargin == 2
+                        if cb_nargout == 3
+                            [options, ~, dist_state_end] = disturbance_config_fn(t_sim, dist_state_curr);
+                        else
+                            [dist_out, dist_state_end] = disturbance_config_fn(t_sim, dist_state_curr);
+                            if isstruct(dist_out) && isfield(dist_out, 't') && isfield(dist_out, 'forces')
+                                options = dist_out;
+                            else
+                                options = struct('t', t_sim, 'forces', dist_out);
+                            end
+                        end
+                    else
+                        [options, ~, dist_state_end] = disturbance_config_fn( ...
+                            t_sim, double(fs), dist_state_curr.rpm, dist_state_curr);
+                    end
+            
+                    if ~isstruct(options) || ~isfield(options, 't')
+                        error('fem:InvalidDisturbanceOutput', ...
+                            'disturbance_config_fn must return a simulation options struct containing field ''t'' (batch %d).', k);
+                    end
+                    if length(options.t) ~= length(t_sim)
+                        error('fem:InvalidDisturbanceOutput', ...
+                            'disturbance_config_fn returned options.t of length %d, expected %d (batch %d).', ...
+                            length(options.t), length(t_sim), k);
+                    end
+                    fem.validate_dist_state(dist_state_end, sprintf('disturbance_config_fn output at batch %d', k));
+            
+                    % Propagate structural response from x_curr (discard V_sim)
+                    [~, X_sim, ~, x_end] = propagator(model, options, x_curr);
+                    clear options;
+            
+                    if ~isequal(size(X_sim), [n_dofs, length(t_sim)])
+                        error('fem:InvalidPropagatorOutput', ...
+                            'Propagator returned unexpected X dimensions at batch %d. Expected %dx%d.', ...
+                            k, n_dofs, length(t_sim));
+                    end
+                    x_end = double(x_end(:));
+                    if length(x_end) ~= 2 * n_dofs || ~all(isfinite(x_end))
+                        error('fem:InvalidPropagatorOutput', ...
+                            'Propagator returned an invalid or non-finite x_end at batch %d.', k);
+                    end
+            
+                    % Deduplicate overlapping seam sample for k > 1 (staggered clears lower peak RAM)
+                    if k > 1
+                        t = t_sim(2:end); clear t_sim;
+                        X = X_sim(:, 2:end); clear X_sim;
+                    else
+                        t = t_sim; clear t_sim;
+                        X = X_sim; clear X_sim;
+                    end
+            
+                    % Compute deduplicated batch metadata without allocating X.^2
+                    n_samples = double(size(X, 2));
+                    row_norm  = vecnorm(X, 2, 2);
+                    sum_sq    = row_norm.^2;
+                    X_rms     = row_norm / sqrt(n_samples);
+                    t_start   = double(t(1));
+                    t_end     = double(t(end));
+                    dist_state_end = struct( ...
+                        'phase', double(dist_state_end.phase), ...
+                        'rpm',   double(dist_state_end.rpm));
+            
+                    % Pack payload without V (fields become top-level variables in the .mat file)
+                    payload = struct( ...
+                        'batch_idx',      double(k), ...
+                        't_start',        t_start, ...
+                        't_end',          t_end, ...
+                        't',              t, ...
+                        'X',              X, ...
+                        'X_rms',          X_rms, ...
+                        'sum_sq',         sum_sq, ...
+                        'n_samples',      n_samples, ...
+                        'x_end',          x_end, ...
+                        'dist_state_end', dist_state_end);
+
+                    batch_filename = sprintf(batch_fmt, k);
+                    batch_path     = fullfile(run_dir, batch_filename);
+                    tmp_batch_path = fullfile(run_dir, [batch_filename(1:end-4), '.tmp.mat']);
+
+                    fem.save_batch_atomic(tmp_batch_path, batch_path, payload);
+            
+            
+                    % Update running global accumulators and next-batch handoff states
+                    global_sum_sq    = global_sum_sq + sum_sq;
+                    global_n_samples = global_n_samples + n_samples;
+                    x_curr           = x_end;
+                    dist_state_curr  = dist_state_end;
+                    batches_executed = batches_executed + 1;
+            
+                    % Release main-thread references immediately
+                    clear payload t X X_rms sum_sq row_norm;
+            
+                    % Console progress and wall-clock ETA
+                    elapsed_exec      = toc(exec_tic);
+                    batches_remaining = num_batches - k;
+                    eta_str = fem.format_eta((elapsed_exec / batches_executed) * batches_remaining);
+                    fprintf('[Batch %d/%d] t=[%.2f, %.2f]s | RPM=%.2f | Queued %s | ETA: %s\n', ...
+                        k, num_batches, t_start, t_end, dist_state_curr.rpm, batch_filename, eta_str);
                 end
-    
-                if ~isstruct(options) || ~isfield(options, 't')
-                    error('fem:InvalidDisturbanceOutput', ...
-                        'disturbance_config_fn must return a simulation options struct containing field ''t'' (batch %d).', k);
+            
+                % Block until the final batch finishes flushing to disk
+                if ~isempty(save_future)
+                    fetchOutputs(save_future);
                 end
-                if length(options.t) ~= length(t_sim)
-                    error('fem:InvalidDisturbanceOutput', ...
-                        'disturbance_config_fn returned options.t of length %d, expected %d (batch %d).', ...
-                        length(options.t), length(t_sim), k);
+            catch ME
+                if ~isempty(save_future)
+                    cancel(save_future);
                 end
-                fem.validate_dist_state(dist_state_end, sprintf('disturbance_config_fn output at batch %d', k));
-
-                t_dist = toc(t0);
-                t0 = tic; % propagator
-    
-                % Propagate structural response from x_curr
-                [~, X_sim, V_sim, x_end] = propagator(model, options, x_curr);
-    
-                if ~isequal(size(X_sim), [n_dofs, length(t_sim)]) || ~isequal(size(V_sim), [n_dofs, length(t_sim)])
-                    error('fem:InvalidPropagatorOutput', ...
-                        'Propagator returned unexpected X/V dimensions at batch %d. Expected %dx%d.', ...
-                        k, n_dofs, length(t_sim));
-                end
-                x_end = double(x_end(:));
-                if length(x_end) ~= 2 * n_dofs || ~all(isfinite(x_end))
-                    error('fem:InvalidPropagatorOutput', ...
-                        'Propagator returned an invalid or non-finite x_end at batch %d.', k);
-                end
-
-                t_prop = toc(t0);
-
-                t0 = tic; % dedup + sum_sq
-    
-                % Deduplicate overlapping seam sample for k > 1
-                if k > 1
-                    t = t_sim(2:end);
-                    X = X_sim(:, 2:end);
-                    V = V_sim(:, 2:end);
-                else
-                    t = t_sim;
-                    X = X_sim;
-                    V = V_sim;
-                end
-                clear X_sim V_sim t_sim options;
-    
-                % Compute deduplicated batch metadata and exact sum of squares
-                batch_idx = double(k);
-                t_start = double(t(1));
-                t_end = double(t(end));
-                n_samples = double(size(X, 2));
-                sum_sq = sum(X.^2, 2);
-                X_rms = sqrt(sum_sq / n_samples);
-                dist_state_end = struct( ...
-                    'phase', double(dist_state_end.phase), ...
-                    'rpm',   double(dist_state_end.rpm));
-
-                t_post = toc(t0);
-
-                t0 = tic; % save + movefile
-    
-                % Atomic -v7.3 persistence (write temp file, then move into place)
-                batch_filename = sprintf(batch_fmt, k);
-                batch_path = fullfile(run_dir, batch_filename);
-                tmp_batch_path = fullfile(run_dir, [batch_filename(1:end-4), '.tmp.mat']);
-    
-                save(tmp_batch_path, ...
-                    'batch_idx', 't_start', 't_end', 't', 'X', 'V', ...
-                    'X_rms', 'sum_sq', 'n_samples', 'x_end', 'dist_state_end', ...
-                    '-v7.3', '-nocompression');
-                movefile(tmp_batch_path, batch_path, 'f');
-
-                % Update running global accumulators and next-batch handoff states
-                global_sum_sq = global_sum_sq + sum_sq;
-                global_n_samples = global_n_samples + n_samples;
-                x_curr = x_end;
-                dist_state_curr = dist_state_end;
-                batches_executed = batches_executed + 1;
-    
-                % Explicitly release large transient arrays before next batch
-                clear t X V X_rms sum_sq;
-    
-                % Console progress and wall-clock ETA
-                elapsed_exec = toc(exec_tic);
-                batches_remaining = num_batches - k;
-                eta_str = fem.format_eta((elapsed_exec / batches_executed) * batches_remaining);
-                fprintf('[Batch %d/%d] t=[%.2f, %.2f]s | RPM=%.2f | Saved %s | ETA: %s\n', ...
-                    k, num_batches, t_start, t_end, dist_state_curr.rpm, batch_filename, eta_str);
-                t_io = toc(t0);
-
-                fprintf('[Batch %d/%d] dist=%.1fs | prop=%.1fs | post=%.1fs | io=%.1fs | ETA: %s\n', ...
-                    k, num_batches, t_dist, t_prop, t_post, t_io, eta_str);
+                rethrow(ME);
             end
     
             % 7. Assemble lightweight run summary
@@ -1818,6 +1820,351 @@ classdef fem
         
         end
         %% ===============================================================================
+        function [X_rms, X, V, x_end] = calculate_rms_fast(model, options, x0)
+        % CALCULATE_RMS_FAST Fast exact First-Order Hold (FOH) time-domain propagator
+        % matching fem.calculate_rms for uniformly spaced time vectors.
+        %
+        % SYNTAX:
+        %   [X_rms, X] = fem.calculate_rms_fast(model, options)
+        %   [X_rms, X] = fem.calculate_rms_fast(model, options, x0)
+        %   [X_rms, X, V, x_end] = fem.calculate_rms_fast(model, options, x0)
+        %
+        % OPTIONAL FIELD:
+        %   options.compute_velocity (logical, default true) - Set false when caller
+        %       discards V but still needs x_end (returns V = []).
+    
+        persistent cache
+    
+        % 1. Validate inputs and uniform time step
+        M = model.M;
+        K = model.K;
+        C = model.C;
+        mapping = model.mapping;
+    
+        t = options.t(:);
+        n_t = numel(t);
+        if n_t < 2
+            error('fem:InvalidTimeVector', 'options.t must contain at least two time points.');
+        end
+    
+        dt = (t(end) - t(1)) / (n_t - 1);
+        dt_vec = diff(t);
+        if dt <= 0 || max(abs(dt_vec - dt)) > 1e-6 * dt
+            error('fem:NonUniformTime', ...
+                'calculate_rms_fast requires a strictly increasing uniformly spaced time vector.');
+        end
+    
+        n_dof = size(M, 1);
+        if isfield(model, 'free_dofs') && ~isempty(model.free_dofs)
+            free_dofs = model.free_dofs(:);
+        else
+            free_dofs = (1:n_dof)';
+        end
+        n_f = numel(free_dofs);
+        n_s = 2 * n_f;
+    
+        if nargin < 3
+            x0 = [];
+        end
+        y0 = fem.reduce_initial_state(model, x0);
+    
+        % 2. Assemble compact active-input forcing matrix U_in (n_t x m)
+        g2f = zeros(n_dof, 1);
+        g2f(free_dofs) = 1:n_f;
+    
+        active_free_idx = zeros(0, 1);
+        U_in = zeros(n_t, 0);
+    
+        if isfield(options, 'forces') && ~isempty(options.forces)
+            n_forces = numel(options.forces);
+            node_ids = string({mapping.node_id});
+            f_free_idx = zeros(n_forces, 1);
+            f_keep = false(n_forces, 1);
+    
+            for i = 1:n_forces
+                f = options.forces(i);
+                node_idx = find(node_ids == string(f.node_id), 1);
+                if isempty(node_idx)
+                    error('Node ID %s not found in mapping.', string(f.node_id));
+                end
+    
+                node_dofs = mapping(node_idx).global_dofs;
+                if strcmpi(f.dof, 'x')
+                    g_dof = node_dofs(1);
+                elseif strcmpi(f.dof, 'y')
+                    g_dof = node_dofs(2);
+                elseif strcmpi(f.dof, 'theta')
+                    g_dof = node_dofs(3);
+                else
+                    error('Invalid DOF type. Use ''x'', ''y'', or ''theta''.');
+                end
+    
+                if numel(f.profile) ~= n_t
+                    error('Force profile length (%d) does not match options.t (%d).', ...
+                        numel(f.profile), n_t);
+                end
+    
+                fi = g2f(g_dof);
+                if fi > 0
+                    f_free_idx(i) = fi;
+                    f_keep(i) = true;
+                end
+            end
+    
+            kept = find(f_keep);
+            if ~isempty(kept)
+                [active_free_idx, ~, ic] = unique(f_free_idx(kept));
+                U_in = zeros(n_t, numel(active_free_idx));
+                for j = 1:numel(kept)
+                    col = ic(j);
+                    U_in(:, col) = U_in(:, col) + options.forces(kept(j)).profile(:);
+                end
+            end
+        end
+        m = numel(active_free_idx);
+    
+        % 3. Build or reuse cached discrete FOH block-diagonal Schur model (frequency-scaled modal coords)
+        cache_hit = ~isempty(cache) ...
+            && abs(cache.dt - dt) <= 1e-11 * dt ...
+            && isequal(cache.free_dofs, free_dofs) ...
+            && isequal(cache.active_free_idx, active_free_idx) ...
+            && isequal(cache.M, M) ...
+            && isequal(cache.K, K) ...
+            && isequal(cache.C, C);
+    
+        if ~cache_hit
+            M_f = M(free_dofs, free_dofs);
+            K_f = K(free_dofs, free_dofs);
+            C_f = C(free_dofs, free_dofs);
+    
+            % Reuse mass-normalized modes from model (fallback to eig if absent)
+            if isfield(model, 'modes') && isfield(model, 'fn') ...
+                    && size(model.modes, 1) == n_dof && size(model.modes, 2) == n_f
+                Phi_m = model.modes(free_dofs, :);
+                omega = 2 * pi * model.fn(:);
+            else
+                [V_e, D_e] = eig(full(K_f), full(M_f));
+                lam = max(real(diag(D_e)), 0);
+                [lam, ord] = sort(lam);
+                V_e = V_e(:, ord);
+                m_norm = sqrt(max(diag(V_e' * M_f * V_e), eps));
+                Phi_m = V_e ./ m_norm';
+                omega = sqrt(lam);
+            end
+    
+            % Frequency-scaled modal state: q_tilde = W * eta, v_tilde = eta_dot
+            w_scale = max(omega, 1.0);
+            inv_w   = 1 ./ w_scale;
+            C_m     = Phi_m' * C_f * Phi_m;
+            Phi_m_M = Phi_m' * M_f;
+    
+            A_bal = [zeros(n_f), diag(w_scale);
+                    -diag((omega.^2) .* inv_w), -C_m];
+    
+            if m > 0
+                B_u_bal = [zeros(n_f, m); Phi_m(active_free_idx, :)'];
+    
+                % Scale B block inside M_aug for clean Padé scaling-and-squaring
+                B_dt = B_u_bal * dt;
+                s_b  = max(1, norm(B_dt, 'inf'));
+    
+                M_aug = zeros(n_s + 2 * m);
+                M_aug(1:n_s, 1:n_s)             = A_bal * dt;
+                M_aug(1:n_s, n_s+1:n_s+m)       = B_dt / s_b;
+                M_aug(n_s+1:n_s+m, n_s+m+1:end) = eye(m);
+                E_aug = expm(M_aug);
+    
+                Phi    = E_aug(1:n_s, 1:n_s);
+                Gamma1 = E_aug(1:n_s, n_s+1:n_s+m) * s_b;
+                Gamma2 = E_aug(1:n_s, n_s+m+1:end) * s_b;
+                G0     = Gamma1 - Gamma2;
+                G1     = Gamma2;
+            else
+                Phi = expm(A_bal * dt);
+                G0  = zeros(n_s, 0);
+                G1  = zeros(n_s, 0);
+            end
+    
+            % Decouple into well-conditioned Schur blocks (tight condmax = 100)
+            if exist('bdschur', 'file')
+                [T_sim, B_bd, blks] = bdschur(Phi, 1e2);
+            else
+                [T_sim, B_bd] = schur(Phi, 'real');
+                blks = n_s;
+            end
+    
+            % Ensure every diagonal block is in standardized real Schur form
+            pos = 1;
+            for b = 1:numel(blks)
+                bsz = blks(b);
+                idx = pos : (pos + bsz - 1);
+                if bsz > 1
+                    [U_loc, S_loc] = schur(B_bd(idx, idx), 'real');
+                    B_bd(idx, idx) = S_loc;
+                    T_sim(:, idx)  = T_sim(:, idx) * U_loc;
+                end
+                pos = pos + bsz;
+            end
+    
+            G0_zT = (T_sim \ G0)';
+            G1_zT = (T_sim \ G1)';
+    
+            % Map decoupled coordinates directly back to physical [q_f; v_f]
+            T_q = (Phi_m .* inv_w') * T_sim(1:n_f, :);
+            T_v = Phi_m * T_sim(n_f+1:end, :);
+    
+            cache = struct( ...
+                'M',               M, ...
+                'K',               K, ...
+                'C',               C, ...
+                'free_dofs',       free_dofs, ...
+                'dt',              dt, ...
+                'active_free_idx', active_free_idx, ...
+                'w_scale',         w_scale, ...
+                'Phi_m_M',         Phi_m_M, ...
+                'T_sim',           T_sim, ...
+                'T_q',             T_q, ...
+                'T_v',             T_v, ...
+                'B_bd',            B_bd, ...
+                'blks',            blks, ...
+                'G0_zT',           G0_zT, ...
+                'G1_zT',           G1_zT);
+        end
+    
+        % 4. Propagate each decoupled block via C-compiled filter (stride-1 columns)
+        T_sim = cache.T_sim;
+        B_bd  = cache.B_bd;
+        blks  = cache.blks;
+        G0_zT = cache.G0_zT;
+        G1_zT = cache.G1_zT;
+    
+        y0_bal = [cache.w_scale .* (cache.Phi_m_M * y0(1:n_f)); ...
+                  cache.Phi_m_M * y0(n_f+1:end)];
+        z0 = T_sim \ y0_bal;
+        Z_T = zeros(n_t, n_s);
+    
+        if m > 0
+            U0 = U_in(1:n_t-1, :);
+            U1 = U_in(2:n_t, :);
+        end
+    
+        pos = 1;
+        for b = 1:numel(blks)
+            bsz = blks(b);
+            idx_start = pos;
+            idx_end   = pos + bsz - 1;
+            idx       = idx_start:idx_end;
+    
+            if m > 0
+                R_blk = U0 * G0_zT(:, idx) + U1 * G1_zT(:, idx);
+            else
+                R_blk = zeros(n_t - 1, bsz);
+            end
+    
+            % Solve Schur sub-blocks bottom-up inside this decoupled block
+            loc = bsz;
+            while loc >= 1
+                g2 = idx_start + loc - 1;
+                is_2x2 = (loc > 1) && (B_bd(g2, g2 - 1) ~= 0);
+    
+                if ~is_2x2
+                    % 1x1 real eigenvalue recurrence: z_{k+1} = alpha * z_k + r_k
+                    r = R_blk(:, loc);
+                    if g2 < idx_end
+                        r = r + Z_T(1:n_t-1, g2+1:idx_end) * B_bd(g2, g2+1:idx_end)';
+                    end
+                    alpha = B_bd(g2, g2);
+                    zi = z0(g2);
+                    Z_T(1, g2) = zi;
+                    Z_T(2:n_t, g2) = filter(1, [1, -alpha], r, alpha * zi);
+                    loc = loc - 1;
+                else
+                    % 2x2 complex-conjugate Schur sub-block
+                    g1 = g2 - 1;
+                    r_pair = R_blk(:, [loc - 1, loc]);
+                    if g2 < idx_end
+                        r_pair = r_pair + Z_T(1:n_t-1, g2+1:idx_end) * B_bd([g1, g2], g2+1:idx_end)';
+                    end
+    
+                    t11 = B_bd(g1, g1); t12 = B_bd(g1, g2);
+                    t21 = B_bd(g2, g1); t22 = B_bd(g2, g2);
+                    p0 = z0(g1);
+                    q0 = z0(g2);
+    
+                    if t12 * t21 < 0 && abs(t11 - t22) <= 1e-12 * max(1, abs(t11))
+                        % Exact symmetric complex 1st-order reduction (half memory traffic)
+                        a = sqrt(abs(t12));
+                        b_s = sqrt(abs(t21));
+                        eta = sign(t12);
+                        lambda = 0.5 * (t11 + t22) + 1i * (a * b_s);
+    
+                        c0  = b_s * p0 - (1i * eta * a) * q0;
+                        r_c = b_s * r_pair(:, 1) - (1i * eta * a) * r_pair(:, 2);
+                        c_out = filter(1, [1, -lambda], r_c, lambda * c0);
+    
+                        Z_T(1, g1) = p0;
+                        Z_T(1, g2) = q0;
+                        Z_T(2:n_t, g1) = real(c_out) / b_s;
+                        Z_T(2:n_t, g2) = (-eta / a) * imag(c_out);
+                    else
+                        % General 2x2 Cayley-Hamilton 2nd-order fallback
+                        S2 = [t11, t12; t21, t22];
+                        z1 = [p0; q0];
+                        z2 = S2 * z1 + r_pair(1, :)';
+                        Z_T(1, [g1, g2]) = z1';
+                        Z_T(2, [g1, g2]) = z2';
+                        if n_t > 2
+                            tau  = t11 + t22;
+                            det2 = t11 * t22 - t12 * t21;
+                            M_ch = [-t22, t12; t21, -t11];
+                            x_ch = r_pair(2:end, :) + r_pair(1:end-1, :) * M_ch';
+                            zi2  = [tau * z2' - det2 * z1'; -det2 * z2'];
+                            Z_T(3:n_t, [g1, g2]) = filter(1, [1, -tau, det2], x_ch, zi2, 1);
+                        end
+                    end
+                    loc = loc - 2;
+                end
+            end
+    
+            pos = pos + bsz;
+        end
+    
+        % 5. Reconstruct physical outputs (fused BLAS DGEMM: T_q * Z_T')
+        X_f = cache.T_q * Z_T';
+    
+        X_rms = zeros(n_dof, 1);
+        X_rms(free_dofs) = vecnorm(X_f, 2, 2) / sqrt(n_t);
+    
+        if nargout >= 2
+            if n_f == n_dof
+                X = X_f;
+            else
+                X = zeros(n_dof, n_t);
+                X(free_dofs, :) = X_f;
+            end
+        end
+        clear X_f;
+    
+        compute_v = (nargout >= 3) && ~(isfield(options, 'compute_velocity') && ~options.compute_velocity);
+        if compute_v
+            V_f = cache.T_v * Z_T';
+            if n_f == n_dof
+                V = V_f;
+            else
+                V = zeros(n_dof, n_t);
+                V(free_dofs, :) = V_f;
+            end
+            clear V_f;
+        elseif nargout >= 3
+            V = [];
+        end
+    
+        if nargout >= 4
+            v_end = zeros(n_dof, 1);
+            v_end(free_dofs) = cache.T_v * Z_T(end, :)';
+            x_end = [X(:, end); v_end];
+        end
+    end
 
     end
     
@@ -1906,7 +2253,7 @@ classdef fem
         function meta = validate_batch_file(batch_path, n_dofs, k)
         % VALIDATE_BATCH_FILE Validates a persisted -v7.3 batch file via variable
         % inspection and selective metadata loading (never loading X, V, or t).
-            required_vars = {'batch_idx', 't_start', 't_end', 't', 'X', 'V', ...
+            required_vars = {'batch_idx', 't_start', 't_end', 't', 'X', ...
                              'X_rms', 'sum_sq', 'n_samples', 'x_end', 'dist_state_end'};
             try
                 file_vars = who('-file', batch_path);
@@ -2188,6 +2535,12 @@ classdef fem
                     'Batch run folder "%s" was not found relative to caller ("%s"), fem.m ("%s"), or pwd ("%s").', ...
                     run_name_str, caller_dir, fem_dir, pwd);
             end
+        end
+
+        %% ===============================================================================
+        function save_batch_atomic(tmp_path, final_path, payload)
+            save(tmp_path, '-struct', 'payload', '-v7.3', '-nocompression');
+            movefile(tmp_path, final_path, 'f');
         end
 
         %% ===============================================================================

@@ -160,7 +160,7 @@ function struct_out = config_bus()
     % Made highly rigid. Modeled as I beams made of Aluminum and a core
     % fuel tank modeled as a cylinder.
     % Goal: 30 Hz
-    f_target_bus = 40;      % [Hz] target 1st bus mode
+    f_target_bus = 30;      % [Hz] target 1st bus mode
     M_bus_target = 5000;    % [kg] total bus mass budget (structure + nodal mass)
     L_bay        = 3;       % [m]  bay width/height
     E_bus        = E_Al;

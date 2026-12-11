@@ -1182,93 +1182,192 @@ classdef viz
         end
 
         %% =============================================================================== 
-            function rms_vs_freq(model, in_nodes, out_nodes, f_dist)
-                % RMS_VS_FREQ Plot RMS displacement vs. disturbance frequency for
-                % selected output nodes driven by selected input disturbance nodes.
-                %
-                % Usage:
-                %   viz.rms_vs_freq(model, in_nodes, out_nodes, f_dist)
-                %
-                % Inputs:
-                %   model     - FEM model structure/object accepted by fem.build_state_space
-                %   in_nodes  - Nx2 cell array: {node_name, dofs; ...}
-                %   out_nodes - Mx2 cell array: {node_name, dofs; ...}
-                %   f_dist    - 1xK vector of disturbance frequencies [Hz]
-    
-                arguments
-                    model
-                    in_nodes  (:, 2) cell
-                    out_nodes (:, 2) cell
-                    f_dist    (1, :) double {mustBePositive}
+            function rms_vs_freq(model, in_nodes, out_nodes, f_dist, pointing_summary, time_range)
+            % RMS_VS_FREQ Plot RMS displacement vs. disturbance frequency for
+            % selected output nodes driven by selected input disturbance nodes,
+            % with an optional pointing_summary overlay.
+            %
+            % Usage:
+            %   viz.rms_vs_freq(model, in_nodes, out_nodes, f_dist)
+            %   viz.rms_vs_freq(model, in_nodes, out_nodes, f_dist, pointing_summary)
+            %   viz.rms_vs_freq(model, in_nodes, out_nodes, f_dist, pointing_summary, time_range)
+            %
+            % Inputs:
+            %   model            - FEM model structure/object accepted by fem.build_state_space
+            %   in_nodes         - Nx2 cell array: {node_name, dofs; ...}
+            %   out_nodes        - Mx2 cell array: {node_name, dofs; ...}
+            %   f_dist           - 1xK vector of disturbance frequencies [Hz]
+            %   pointing_summary - (Optional) Batched pointing error summary struct from
+            %                      fem.summarize_batched_pointing_error (default: [])
+            %   time_range       - (Optional) [t_start, t_end] time span in seconds to
+            %                      filter pointing_summary bins before plotting (default: [])
+        
+            arguments
+                model
+                in_nodes         (:, 2) cell
+                out_nodes        (:, 2) cell
+                f_dist           (1, :) double {mustBePositive}
+                pointing_summary = []
+                time_range       double = []
+            end
+        
+            % 0. Validate and unpack optional pointing_summary and time_range
+            has_pointing   = ~isempty(pointing_summary);
+            has_time_range = ~isempty(time_range);
+        
+            if has_time_range
+                if numel(time_range) ~= 2 || any(~isfinite(time_range)) || time_range(2) < time_range(1)
+                    error('viz:InvalidTimeRange', ...
+                        'time_range must be a finite 2-element vector [t_start, t_end] with t_start <= t_end.');
                 end
-    
-                % 1. Normalize node/DOF definitions (handles ['x','y'], ["x","y"], "theta", etc.)
-                in_spec  = viz.parse_node_table(in_nodes);
-                out_spec = viz.parse_node_table(out_nodes);
-    
-                % 2. Build combined state-space model from single-node fem.build_state_space calls
-                [~, out_groups] = viz.flatten_node_spec(out_spec);
-
-                first_in  = struct('node_id', in_spec(1).name,  'dof', in_spec(1).dofs);
-                first_out = struct('node_id', out_spec(1).name, 'dof', out_spec(1).dofs);
-                base_sys  = fem.build_state_space(model, first_in, first_out);
-
-                B_cells = cell(1, numel(in_spec));
-                B_cells{1} = base_sys.B;
-                for i = 2:numel(in_spec)
-                    in_i = struct('node_id', in_spec(i).name, 'dof', in_spec(i).dofs);
-                    tmp  = fem.build_state_space(model, in_i, first_out);
-                    B_cells{i} = tmp.B;
+                if ~has_pointing
+                    warning('viz:UnusedTimeRange', ...
+                        'time_range was provided without a pointing_summary and will be ignored.');
                 end
-
-                C_cells = cell(numel(out_spec), 1);
-                C_cells{1} = base_sys.C;
-                for j = 2:numel(out_spec)
-                    out_j = struct('node_id', out_spec(j).name, 'dof', out_spec(j).dofs);
-                    tmp   = fem.build_state_space(model, first_in, out_j);
-                    C_cells{j} = tmp.C;
+            end
+        
+            if has_pointing
+                if ~(isstruct(pointing_summary) && isscalar(pointing_summary))
+                    error('viz:InvalidPointingSummary', ...
+                        'pointing_summary must be a scalar struct or empty.');
                 end
-
-                B_all = horzcat(B_cells{:});
-                C_all = vertcat(C_cells{:});
-                sys = struct( ...
-                    'A', base_sys.A, ...
-                    'B', B_all, ...
-                    'C', C_all, ...
-                    'D', zeros(size(C_all, 1), size(B_all, 2)) ...
-                    );
-    
-                % 3. Compute frequency response and node-level RMS across f_dist
-                H = viz.eval_frf(sys, f_dist);
-                rms_matrix = viz.compute_node_rms(H, out_groups, numel(f_dist));
-    
-                % 4. Order curves so largest is plotted first (back) and smallest last (front)
-                peak_rms = max(rms_matrix, [], 2);
-                [~, plot_order] = sort(peak_rms, 'descend');
-    
-                % 5. Plot RMS vs. frequency
-                fig = figure('Name', 'RMS Response vs. Disturbance Frequency', 'Color', 'w');
-                ax = axes(fig);
+                if ~isfield(pointing_summary, 'bin_dist_hz') || isempty(pointing_summary.bin_dist_hz)
+                    error('viz:MissingDistFreq', ...
+                        'pointing_summary must contain a non-empty ''bin_dist_hz'' field.');
+                end
+                if ~isfield(pointing_summary, 'bin_max_err') || isempty(pointing_summary.bin_max_err)
+                    error('viz:MissingBinMaxErr', ...
+                        'pointing_summary must contain a non-empty ''bin_max_err'' field.');
+                end
+        
+                f_pts   = double(pointing_summary.bin_dist_hz(:));
+                pts_rms = abs(double(pointing_summary.bin_max_err(:))) / sqrt(2);
+        
+                if numel(pts_rms) ~= numel(f_pts)
+                    error('viz:PointingSummarySizeMismatch', ...
+                        'Length of pointing_summary.bin_dist_hz (%d) does not match bin_max_err (%d).', ...
+                        numel(f_pts), numel(pts_rms));
+                end
+        
+                valid_mask = isfinite(f_pts) & isfinite(pts_rms) & (f_pts > 0) & (pts_rms > 0);
+        
+                if has_time_range
+                    if ~isfield(pointing_summary, 'bin_t') || isempty(pointing_summary.bin_t)
+                        error('viz:MissingBinTime', ...
+                            'pointing_summary must contain a non-empty ''bin_t'' field when time_range is specified.');
+                    end
+                    t_pts = double(pointing_summary.bin_t(:));
+                    if numel(t_pts) ~= numel(f_pts)
+                        error('viz:PointingSummarySizeMismatch', ...
+                            'Length of pointing_summary.bin_t (%d) does not match bin_dist_hz (%d).', ...
+                            numel(t_pts), numel(f_pts));
+                    end
+                    valid_mask = valid_mask & isfinite(t_pts) & ...
+                        (t_pts >= time_range(1)) & (t_pts <= time_range(2));
+                end
+        
+                % Filter to valid bins and sort by disturbance frequency
+                f_pts = f_pts(valid_mask);
+                pts_rms = pts_rms(valid_mask);
+                [f_pts, sort_idx] = sort(f_pts);
+                pts_rms = pts_rms(sort_idx);
+            end
+        
+            % 1. Normalize node/DOF definitions (handles ['x','y'], ["x","y"], "theta", etc.)
+            in_spec  = viz.parse_node_table(in_nodes);
+            out_spec = viz.parse_node_table(out_nodes);
+        
+            % 2. Build combined state-space model from single-node fem.build_state_space calls
+            [~, out_groups] = viz.flatten_node_spec(out_spec);
+        
+            first_in  = struct('node_id', in_spec(1).name,  'dof', in_spec(1).dofs);
+            first_out = struct('node_id', out_spec(1).name, 'dof', out_spec(1).dofs);
+            base_sys  = fem.build_state_space(model, first_in, first_out);
+        
+            B_cells = cell(1, numel(in_spec));
+            B_cells{1} = base_sys.B;
+            for i = 2:numel(in_spec)
+                in_i = struct('node_id', in_spec(i).name, 'dof', in_spec(i).dofs);
+                tmp  = fem.build_state_space(model, in_i, first_out);
+                B_cells{i} = tmp.B;
+            end
+        
+            C_cells = cell(numel(out_spec), 1);
+            C_cells{1} = base_sys.C;
+            for j = 2:numel(out_spec)
+                out_j = struct('node_id', out_spec(j).name, 'dof', out_spec(j).dofs);
+                tmp   = fem.build_state_space(model, first_in, out_j);
+                C_cells{j} = tmp.C;
+            end
+        
+            B_all = horzcat(B_cells{:});
+            C_all = vertcat(C_cells{:});
+            sys = struct( ...
+                'A', base_sys.A, ...
+                'B', B_all, ...
+                'C', C_all, ...
+                'D', zeros(size(C_all, 1), size(B_all, 2)) ...
+                );
+        
+            % 3. Compute frequency response and node-level RMS across f_dist
+            H = viz.eval_frf(sys, f_dist);
+            rms_matrix = viz.compute_node_rms(H, out_groups, numel(f_dist));
+        
+            % 4. Order curves so largest is plotted first (back) and smallest last (front)
+            peak_rms = max(rms_matrix, [], 2);
+            [~, plot_order] = sort(peak_rms, 'descend');
+        
+            % 5. Plot RMS vs. frequency
+            fig = figure('Name', 'RMS Response vs. Disturbance Frequency', 'Color', 'w');
+            ax = axes(fig);
+        
+            if has_pointing
+                yyaxis(ax, 'left');
+            end
+            hold(ax, 'on');
+        
+            labels = viz.build_legend_labels(out_spec);
+            for k = 1:numel(plot_order)
+                idx = plot_order(k);
+                plot(ax, f_dist, rms_matrix(idx, :), ...
+                    'LineWidth', 1.5, ...
+                    'DisplayName', labels(idx));
+            end
+        
+            ax.YScale = 'log';
+            ylabel(ax, 'x_{rms}');
+        
+            if has_pointing
+                yyaxis(ax, 'right');
                 hold(ax, 'on');
-    
-                labels = viz.build_legend_labels(out_spec);
-                for k = 1:numel(plot_order)
-                    idx = plot_order(k);
-                    plot(ax, f_dist, rms_matrix(idx, :), ...
-                        'LineWidth', 1.5, ...
-                        'DisplayName', labels(idx));
+                if ~isempty(f_pts)
+                    if has_time_range
+                        pts_label = sprintf('Pointing Error RMS (%.4g–%.4g hrs)', ...
+                            time_range(1)/3600, time_range(2)/3600);
+                    else
+                        pts_label = 'Pointing Error RMS (est. from bin_max_err)';
+                    end
+                    plot(ax, f_pts, pts_rms, '--', ...
+                        'LineWidth', 1.75, ...
+                        'DisplayName', pts_label);
+                else
+                    warning('viz:EmptyPointingBins', ...
+                        'No positive finite pointing_summary bins available to plot in the selected range.');
                 end
-    
                 ax.YScale = 'log';
-                grid(ax, 'on');
-                xlabel(ax, 'Disturbance Frequency (Hz)');
-                ylabel(ax, 'x_{rms}');
-                title(ax, 'Node RMS Response vs. Disturbance Frequency');
-                legend(ax, 'Location', 'best', 'Interpreter', 'none');
-                hold(ax, 'off');
-         end
-   end
+                ylabel(ax, 'Pointing Error RMS (arcsec)');
+                yyaxis(ax, 'left');
+            end
+        
+            grid(ax, 'on');
+            xlabel(ax, 'Disturbance Frequency (Hz)');
+            title(ax, 'Node RMS Response vs. Disturbance Frequency');
+            legend(ax, 'Location', 'best', 'Interpreter', 'none');
+            hold(ax, 'off');
+        end
         %% =============================================================================== 
+   end
+        
         methods (Static, Access = private)
             function spec = parse_node_table(node_cell)
                 % Normalize Nx2 cell array {node_name, dofs} into a struct array.
